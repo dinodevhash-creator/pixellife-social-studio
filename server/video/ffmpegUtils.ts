@@ -14,18 +14,50 @@ export interface MediaProbeInfo {
   sizeBytes: number;
 }
 
-let cachedFfmpegAvailable: boolean | null = null;
+let cachedFfmpegAvailable = false;
+let inflightFfmpegCheck: Promise<boolean> | null = null;
+let lastFfmpegError: string | null = null;
+let resolvedFfmpegBin = 'ffmpeg';
+let resolvedFfprobeBin = 'ffprobe';
+
+export function getLastFfmpegError(): string | null {
+  return lastFfmpegError;
+}
+
+async function verifyBinary(candidates: string[]): Promise<string> {
+  let lastErr: unknown = null;
+  for (const bin of candidates) {
+    try {
+      await execFileAsync(bin, ['-version'], { timeout: 15_000 });
+      return bin;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
 
 export async function checkFfmpegAvailable(): Promise<boolean> {
-  if (cachedFfmpegAvailable !== null) return cachedFfmpegAvailable;
-  try {
-    await execFileAsync('ffmpeg', ['-version'], { timeout: 4000 });
-    await execFileAsync('ffprobe', ['-version'], { timeout: 4000 });
-    cachedFfmpegAvailable = true;
-  } catch {
-    cachedFfmpegAvailable = false;
-  }
-  return cachedFfmpegAvailable;
+  if (cachedFfmpegAvailable) return true;
+  if (inflightFfmpegCheck) return inflightFfmpegCheck;
+
+  inflightFfmpegCheck = (async () => {
+    try {
+      resolvedFfmpegBin = await verifyBinary(['ffmpeg', '/usr/bin/ffmpeg']);
+      resolvedFfprobeBin = await verifyBinary(['ffprobe', '/usr/bin/ffprobe']);
+      cachedFfmpegAvailable = true;
+      lastFfmpegError = null;
+      return true;
+    } catch (err) {
+      lastFfmpegError = err instanceof Error ? err.message : String(err);
+      console.warn('[ffmpegUtils] FFmpeg availability check failed:', lastFfmpegError);
+      return false;
+    } finally {
+      inflightFfmpegCheck = null;
+    }
+  })();
+
+  return inflightFfmpegCheck;
 }
 
 export function getMediaDir(customDir?: string): string {
@@ -47,7 +79,7 @@ export function computeAspectLabel(width: number, height: number): string {
 export async function probeMedia(filePath: string): Promise<MediaProbeInfo> {
   const stat = fs.statSync(filePath);
   const { stdout } = await execFileAsync(
-    'ffprobe',
+    resolvedFfprobeBin,
     [
       '-v',
       'quiet',
@@ -87,7 +119,7 @@ export async function extractThumbnail(
 ): Promise<boolean> {
   try {
     await execFileAsync(
-      'ffmpeg',
+      resolvedFfmpegBin,
       [
         '-y',
         '-ss',
@@ -146,5 +178,5 @@ export async function synthesizeTtsWav(
 }
 
 export function runFfmpeg(args: string[], timeoutMs = 120_000): Promise<void> {
-  return execFileAsync('ffmpeg', args, { timeout: timeoutMs }).then(() => undefined);
+  return execFileAsync(resolvedFfmpegBin, args, { timeout: timeoutMs }).then(() => undefined);
 }

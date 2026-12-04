@@ -9,7 +9,11 @@ FROM node:22-slim
 WORKDIR /app
 RUN apt-get update -qq \
   && apt-get install -y -qq --no-install-recommends ffmpeg espeak-ng librsvg2-bin fonts-dejavu-core ca-certificates curl \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* \
+  && ffmpeg -version | head -n 1 \
+  && ffprobe -version | head -n 1 \
+  && rsvg-convert --version \
+  && espeak-ng --version | head -n 1
 
 ENV NODE_ENV=production
 ENV PORT=3001

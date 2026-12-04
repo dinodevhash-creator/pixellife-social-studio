@@ -12,6 +12,7 @@ import { AIService } from './ai/provider.js';
 import { buildOAuthStartUrl, exchangeOAuthCode } from './auth/oauth.js';
 import { createDatabase } from './db/database.js';
 import { makeId, StudioRepository } from './db/repository.js';
+import { getLastFfmpegError } from './video/ffmpegUtils.js';
 import { generatePixelCardSvg } from './visuals/pixelCardGenerator.js';
 
 export interface AppContext {
@@ -118,7 +119,12 @@ export function createStudioApp(opts?: {
   // Health
   app.get('/api/health', async (_req, res) => {
     const ffmpegAvailable = await orchestrator.ensureFfmpegStatus();
-    res.json({ ok: true, service: 'pixellife-social-studio', ffmpegAvailable });
+    res.json({
+      ok: true,
+      service: 'pixellife-social-studio',
+      ffmpegAvailable,
+      ...(ffmpegAvailable ? {} : { ffmpegError: getLastFfmpegError() }),
+    });
   });
 
   // Full snapshot
