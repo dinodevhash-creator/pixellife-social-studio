@@ -123,4 +123,25 @@ describe('Express REST API Endpoints', () => {
     expect(allowed.status).toBe(200);
     expect(allowed.body.agents).toHaveLength(5);
   });
+
+  it('supports configuring YouTube Shorts OAuth credentials via API and returns Google authorizeUrl + redirectUri', async () => {
+    const before = await request(app).get('/api/oauth/youtube_shorts/start');
+    expect(before.status).toBe(200);
+    expect(before.body.configured).toBe(false);
+    expect(before.body.redirectUri).toContain('/api/oauth/youtube_shorts/callback');
+
+    const save = await request(app).put('/api/connections/youtube_shorts').send({
+      oauthClientId: '123456.apps.googleusercontent.com',
+      oauthClientSecret: 'GOCSPX-test-secret',
+    });
+    expect(save.status).toBe(200);
+    expect(save.body.oauthConfigured).toBe(true);
+
+    const after = await request(app).get('/api/oauth/youtube_shorts/start');
+    expect(after.status).toBe(200);
+    expect(after.body.configured).toBe(true);
+    expect(after.body.authorizeUrl).toContain('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(after.body.authorizeUrl).toContain('youtube.upload');
+    expect(after.body.authorizeUrl).toContain('access_type=offline');
+  });
 });

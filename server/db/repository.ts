@@ -63,6 +63,8 @@ function decryptSecret(value: string): string {
 export interface StoredConnectionConfig {
   accessToken?: string;
   refreshToken?: string;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
   accountId?: string;
   publishTarget?: 'direct' | 'inbox';
 }
@@ -443,6 +445,15 @@ export class StudioRepository {
         : {};
       const hasEnvToken = Boolean(this.getEnvTokenForPlatform(platform));
       const hasCredentials = hasEnvToken || Boolean(config.accessToken);
+      const hasEnvOAuth =
+        platform === 'youtube_shorts'
+          ? Boolean(process.env.YOUTUBE_CLIENT_ID && process.env.YOUTUBE_CLIENT_SECRET)
+          : platform === 'tiktok'
+            ? Boolean(process.env.TIKTOK_CLIENT_KEY && process.env.TIKTOK_CLIENT_SECRET)
+            : false;
+      const oauthConfigured =
+        meta.oauthSupported &&
+        (hasEnvOAuth || Boolean(config.oauthClientId && config.oauthClientSecret));
       return {
         platform,
         displayName: meta.displayName,
@@ -453,6 +464,7 @@ export class StudioRepository {
         publishTarget: config.publishTarget === 'inbox' ? 'inbox' : 'direct',
         hasCredentials,
         oauthSupported: meta.oauthSupported,
+        oauthConfigured,
         apiGuide: meta.apiGuide,
         maxChars: meta.maxChars,
         maxVideoSec: meta.maxVideoSec,
@@ -471,6 +483,8 @@ export class StudioRepository {
   getConnectionSecrets(platform: PlatformId): {
     accessToken: string | null;
     refreshToken: string | null;
+    oauthClientId: string | null;
+    oauthClientSecret: string | null;
     accountId: string;
     publishTarget: 'direct' | 'inbox';
   } {
@@ -480,9 +494,13 @@ export class StudioRepository {
     const cfg = row ? (JSON.parse(row.config_json) as StoredConnectionConfig) : {};
     const storedToken = cfg.accessToken ? decryptSecret(cfg.accessToken) : null;
     const storedRefresh = cfg.refreshToken ? decryptSecret(cfg.refreshToken) : null;
+    const storedClientId = cfg.oauthClientId ? decryptSecret(cfg.oauthClientId) : null;
+    const storedClientSecret = cfg.oauthClientSecret ? decryptSecret(cfg.oauthClientSecret) : null;
     return {
       accessToken: storedToken || this.getEnvTokenForPlatform(platform),
       refreshToken: storedRefresh || null,
+      oauthClientId: storedClientId || null,
+      oauthClientSecret: storedClientSecret || null,
       accountId: cfg.accountId ?? '',
       publishTarget: cfg.publishTarget === 'inbox' ? 'inbox' : 'direct',
     };
@@ -502,6 +520,8 @@ export class StudioRepository {
       publishTarget?: 'direct' | 'inbox';
       accessToken?: string;
       refreshToken?: string;
+      oauthClientId?: string;
+      oauthClientSecret?: string;
     },
   ): PlatformConnection {
     const row = this.db
@@ -522,6 +542,20 @@ export class StudioRepository {
         delete currentConfig.refreshToken;
       } else {
         currentConfig.refreshToken = encryptSecret(patch.refreshToken.trim());
+      }
+    }
+    if (patch.oauthClientId !== undefined) {
+      if (patch.oauthClientId.trim() === '') {
+        delete currentConfig.oauthClientId;
+      } else {
+        currentConfig.oauthClientId = encryptSecret(patch.oauthClientId.trim());
+      }
+    }
+    if (patch.oauthClientSecret !== undefined) {
+      if (patch.oauthClientSecret.trim() === '') {
+        delete currentConfig.oauthClientSecret;
+      } else {
+        currentConfig.oauthClientSecret = encryptSecret(patch.oauthClientSecret.trim());
       }
     }
     if (patch.accountId !== undefined) {

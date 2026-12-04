@@ -356,15 +356,30 @@ export function createStudioApp(opts?: {
       repo.getSetting('public_base_url') ||
       process.env.PUBLIC_BASE_URL ||
       `${req.protocol}://${req.get('host')}`;
-    const info = buildOAuthStartUrl(parsedPlatform.data, baseUrl);
+    const secrets = repo.getConnectionSecrets(parsedPlatform.data);
+    const info = buildOAuthStartUrl(parsedPlatform.data, baseUrl, {
+      clientId: secrets.oauthClientId,
+      clientSecret: secrets.oauthClientSecret,
+    });
     res.json(info);
   });
 
   app.get('/api/oauth/:platform/callback', async (req, res) => {
     const parsedPlatform = PlatformEnum.safeParse(req.params.platform);
+    const oauthErr = typeof req.query.error === 'string' ? req.query.error : '';
     const code = typeof req.query.code === 'string' ? req.query.code : '';
-    if (!parsedPlatform.success || !code) {
-      res.status(400).send('OAuth callback tidak valid (missing platform/code).');
+    if (!parsedPlatform.success) {
+      res.redirect('/?oauth=error&reason=invalid_platform');
+      return;
+    }
+    if (oauthErr) {
+      res.redirect(
+        `/?oauth=error&platform=${parsedPlatform.data}&reason=${encodeURIComponent(oauthErr)}`,
+      );
+      return;
+    }
+    if (!code) {
+      res.redirect(`/?oauth=error&platform=${parsedPlatform.data}&reason=missing_code`);
       return;
     }
     try {
@@ -372,16 +387,30 @@ export function createStudioApp(opts?: {
         repo.getSetting('public_base_url') ||
         process.env.PUBLIC_BASE_URL ||
         `${req.protocol}://${req.get('host')}`;
-      const tokens = await exchangeOAuthCode(parsedPlatform.data, code, baseUrl);
+      const secrets = repo.getConnectionSecrets(parsedPlatform.data);
+      const tokens = await exchangeOAuthCode(parsedPlatform.data, code, baseUrl, {
+        clientId: secrets.oauthClientId,
+        clientSecret: secrets.oauthClientSecret,
+      });
       repo.updateConnection(parsedPlatform.data, {
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
         mode: 'live',
       });
+      repo.addLog(
+        null,
+        'Raka',
+        'success',
+        'oauth_connected',
+        `OAuth ${parsedPlatform.data} berhasil terhubung dan Mode Live diaktifkan!`,
+      );
       orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
-      res.redirect('/?oauth=connected');
+      res.redirect(`/?oauth=connected&platform=${parsedPlatform.data}`);
     } catch (err) {
-      res.status(500).send(`OAuth gagal: ${err instanceof Error ? err.message : String(err)}`);
+      const reason = err instanceof Error ? err.message : String(err);
+      res.redirect(
+        `/?oauth=error&platform=${parsedPlatform.data}&reason=${encodeURIComponent(reason)}`,
+      );
     }
   });
 
@@ -525,6 +554,8 @@ export function createStudioApp(opts?: {
       accountId: z.string().max(120).optional(),
       publishTarget: z.enum(['direct', 'inbox']).optional(),
       accessToken: z.string().optional(),
+      oauthClientId: z.string().max(300).optional(),
+      oauthClientSecret: z.string().max(300).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {

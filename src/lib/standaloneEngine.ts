@@ -331,6 +331,7 @@ function createInitialData(): PersistedStandaloneData {
       publishTarget: 'direct',
       hasCredentials: false,
       oauthSupported: meta.oauthSupported,
+      oauthConfigured: false,
       apiGuide: meta.apiGuide,
       maxChars: meta.maxChars,
       maxVideoSec: meta.maxVideoSec,
@@ -1099,6 +1100,8 @@ export class StandaloneStudioEngine {
       accountId?: string;
       publishTarget?: 'direct' | 'inbox';
       accessToken?: string;
+      oauthClientId?: string;
+      oauthClientSecret?: string;
     },
   ): PlatformConnection {
     const idx = this.data.connections.findIndex((c) => c.platform === platform);

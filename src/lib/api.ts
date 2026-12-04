@@ -143,9 +143,19 @@ export const api = {
 
   getOAuthStart: async (
     platform: PlatformId,
-  ): Promise<{ configured: boolean; authorizeUrl: string | null; missingEnv: string[] }> => {
+  ): Promise<{
+    configured: boolean;
+    authorizeUrl: string | null;
+    redirectUri: string | null;
+    missingEnv: string[];
+  }> => {
     if (useStandalone) {
-      return { configured: false, authorizeUrl: null, missingEnv: ['FULL_STACK_SERVER'] };
+      return {
+        configured: false,
+        authorizeUrl: null,
+        redirectUri: null,
+        missingEnv: ['FULL_STACK_SERVER'],
+      };
     }
     return request(`/api/oauth/${platform}/start`);
   },
@@ -225,6 +235,8 @@ export const api = {
       accountId?: string;
       publishTarget?: 'direct' | 'inbox';
       accessToken?: string;
+      oauthClientId?: string;
+      oauthClientSecret?: string;
     },
   ): Promise<PlatformConnection> => {
     if (useStandalone) return standaloneEngine.updateConnection(platform, patch);

@@ -1,5 +1,15 @@
 import React, { useState } from 'react';
-import { Check, ExternalLink, Globe, KeyRound, Plug, Save, Sliders } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Plug,
+  Save,
+  Settings2,
+  Sliders,
+} from 'lucide-react';
 import {
   PLATFORM_META,
   type AISettingsStatus,
@@ -28,6 +38,8 @@ interface Props {
       accountId?: string;
       publishTarget?: 'direct' | 'inbox';
       accessToken?: string;
+      oauthClientId?: string;
+      oauthClientSecret?: string;
     },
   ) => Promise<void>;
 }
@@ -49,7 +61,15 @@ export const SettingsPanel: React.FC<Props> = ({
   const [handleInputs, setHandleInputs] = useState<Record<string, string>>({});
   const [accountIdInputs, setAccountIdInputs] = useState<Record<string, string>>({});
   const [savedPlatform, setSavedPlatform] = useState<string | null>(null);
-  const [oauthNotice, setOauthNotice] = useState<string | null>(null);
+
+  // Per-platform inline OAuth state
+  const [oauthLoading, setOauthLoading] = useState<PlatformId | null>(null);
+  const [oauthSetupOpen, setOauthSetupOpen] = useState<Record<string, boolean>>({});
+  const [oauthRedirectUris, setOauthRedirectUris] = useState<Record<string, string>>({});
+  const [oauthClientIds, setOauthClientIds] = useState<Record<string, string>>({});
+  const [oauthClientSecrets, setOauthClientSecrets] = useState<Record<string, string>>({});
+  const [oauthErrors, setOauthErrors] = useState<Record<string, string>>({});
+  const [copiedUriFor, setCopiedUriFor] = useState<string | null>(null);
 
   const handleSaveAI = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,15 +85,97 @@ export const SettingsPanel: React.FC<Props> = ({
     setTimeout(() => setSavedAI(false), 2000);
   };
 
+  const getFallbackRedirectUri = (platform: PlatformId) => {
+    const base = (
+      publicBaseUrl.trim() ||
+      ai.publicBaseUrl.trim() ||
+      (typeof window !== 'undefined' ? window.location.origin : '')
+    ).replace(/\/$/, '');
+    return `${base}/api/oauth/${platform}/callback`;
+  };
+
   const handleOAuthConnect = async (platform: PlatformId) => {
-    const info = await api.getOAuthStart(platform);
-    if (info.configured && info.authorizeUrl) {
-      window.open(info.authorizeUrl, '_blank', 'noopener,noreferrer');
-    } else {
-      setOauthNotice(
-        `OAuth ${PLATFORM_META[platform].displayName} membutuhkan env: ${info.missingEnv.join(', ')} di server .env (atau masukkan Access Token langsung di kolom token).`,
-      );
-      setTimeout(() => setOauthNotice(null), 6000);
+    setOauthLoading(platform);
+    setOauthErrors((prev) => ({ ...prev, [platform]: '' }));
+    try {
+      const info = await api.getOAuthStart(platform);
+      if (info.redirectUri) {
+        setOauthRedirectUris((prev) => ({ ...prev, [platform]: info.redirectUri! }));
+      }
+
+      if (info.configured && info.authorizeUrl) {
+        // Direct redirect in same window avoids browser popup blocker after async fetch
+        window.location.assign(info.authorizeUrl);
+        return;
+      }
+
+      // Open inline OAuth setup drawer directly inside this platform's card
+      setOauthSetupOpen((prev) => ({ ...prev, [platform]: true }));
+      if (info.missingEnv.includes('FULL_STACK_SERVER')) {
+        setOauthErrors((prev) => ({
+          ...prev,
+          [platform]:
+            'OAuth hanya aktif di Full-Stack Server (Fly.io / localhost), bukan di demo statis GitHub Pages.',
+        }));
+      }
+    } catch (err) {
+      setOauthSetupOpen((prev) => ({ ...prev, [platform]: true }));
+      setOauthErrors((prev) => ({
+        ...prev,
+        [platform]:
+          err instanceof Error
+            ? `Gagal memulai OAuth: ${err.message}`
+            : 'Gagal memulai OAuth. Coba muat ulang halaman.',
+      }));
+    } finally {
+      setOauthLoading(null);
+    }
+  };
+
+  const handleSaveAndConnectOAuth = async (platform: PlatformId) => {
+    const clientId = (oauthClientIds[platform] ?? '').trim();
+    const clientSecret = (oauthClientSecrets[platform] ?? '').trim();
+    if (!clientId || !clientSecret) {
+      setOauthErrors((prev) => ({
+        ...prev,
+        [platform]: 'Isi Client ID dan Client Secret terlebih dahulu.',
+      }));
+      return;
+    }
+
+    setOauthLoading(platform);
+    setOauthErrors((prev) => ({ ...prev, [platform]: '' }));
+    try {
+      await onUpdateConnection(platform, {
+        oauthClientId: clientId,
+        oauthClientSecret: clientSecret,
+      });
+      const info = await api.getOAuthStart(platform);
+      if (info.configured && info.authorizeUrl) {
+        window.location.assign(info.authorizeUrl);
+        return;
+      }
+      setOauthErrors((prev) => ({
+        ...prev,
+        [platform]: 'Kredensial tersimpan, namun URL OAuth belum siap. Coba klik Connect OAuth lagi.',
+      }));
+    } catch (err) {
+      setOauthErrors((prev) => ({
+        ...prev,
+        [platform]: err instanceof Error ? err.message : 'Gagal menyimpan kredensial OAuth.',
+      }));
+    } finally {
+      setOauthLoading(null);
+    }
+  };
+
+  const copyRedirectUri = async (platform: PlatformId, uri: string) => {
+    try {
+      await navigator.clipboard.writeText(uri);
+      setCopiedUriFor(platform);
+      setTimeout(() => setCopiedUriFor(null), 2000);
+    } catch {
+      // Fallback: user can select text from readonly input
     }
   };
 
@@ -98,13 +200,23 @@ export const SettingsPanel: React.FC<Props> = ({
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] p-2.5">
               <div className="text-[11px] font-bold text-[#685544]">AI Provider</div>
-              <div className={ai.provider === 'gemini' ? 'font-bold text-[#3B7A57]' : 'font-bold text-[#D96B27]'}>
+              <div
+                className={
+                  ai.provider === 'gemini'
+                    ? 'font-bold text-[#3B7A57]'
+                    : 'font-bold text-[#D96B27]'
+                }
+              >
                 {ai.provider === 'gemini' ? 'Gemini Live' : 'Demo AI Engine'}
               </div>
             </div>
             <div className="rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] p-2.5">
               <div className="text-[11px] font-bold text-[#685544]">Video Renderer</div>
-              <div className={ai.ffmpegAvailable ? 'font-bold text-[#3B7A57]' : 'font-bold text-[#B83B3B]'}>
+              <div
+                className={
+                  ai.ffmpegAvailable ? 'font-bold text-[#3B7A57]' : 'font-bold text-[#B83B3B]'
+                }
+              >
                 {ai.ffmpegAvailable ? 'FFmpeg Ready' : 'FFmpeg Offline'}
               </div>
             </div>
@@ -144,16 +256,16 @@ export const SettingsPanel: React.FC<Props> = ({
           <div>
             <label className="mb-1 flex items-center gap-1 font-bold text-[#2B2118]">
               <Globe className="h-3.5 w-3.5 text-[#1E5F8A]" />
-              <span>Public HTTPS Base URL (Untuk Instagram Reels Live)</span>
+              <span>Public HTTPS Base URL (Untuk Instagram Reels & OAuth)</span>
             </label>
             <input
               className="pixel-input"
-              placeholder="https://studio-anda.onrender.com"
+              placeholder="https://pixellife-social-studio-dino.fly.dev"
               value={publicBaseUrl}
               onChange={(e) => setPublicBaseUrl(e.target.value)}
             />
             <p className="mt-1 text-[11px] text-[#685544]">
-              Meta Graph API menarik file MP4 Instagram Reels melalui URL publik HTTPS server ini.
+              Dipakai Meta Graph API untuk menarik MP4 Reels & Redirect URI OAuth.
             </p>
           </div>
 
@@ -197,17 +309,11 @@ export const SettingsPanel: React.FC<Props> = ({
               Multi-Platform Video & Social Adapters ({connections.length})
             </h2>
             <p className="text-xs text-[#685544]">
-              Default berjalan di Mode Simulasi. Isi Access Token + Account ID lalu pilih Live API
-              Mode untuk unggah video/konten nyata.
+              Default berjalan di Mode Simulasi. Klik <strong>Connect OAuth</strong> (YouTube /
+              TikTok) atau masukkan Access Token lalu pilih <strong>Live API Mode</strong>.
             </p>
           </div>
         </div>
-
-        {oauthNotice && (
-          <div className="mt-2.5 rounded border-2 border-[#D96B27] bg-[#FDEBD3] p-2.5 text-xs font-semibold text-[#2B2118]">
-            {oauthNotice}
-          </div>
-        )}
 
         <div className="mt-3 space-y-2.5">
           {connections.map((conn) => {
@@ -215,6 +321,11 @@ export const SettingsPanel: React.FC<Props> = ({
             const handleVal = handleInputs[conn.platform] ?? conn.handle;
             const accountIdVal = accountIdInputs[conn.platform] ?? conn.accountId;
             const tokenVal = tokenInputs[conn.platform] ?? '';
+            const isOAuthBusy = oauthLoading === conn.platform;
+            const isSetupOpen = Boolean(oauthSetupOpen[conn.platform]);
+            const redirectUri =
+              oauthRedirectUris[conn.platform] || getFallbackRedirectUri(conn.platform);
+            const cardError = oauthErrors[conn.platform];
 
             return (
               <div
@@ -230,14 +341,39 @@ export const SettingsPanel: React.FC<Props> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {conn.oauthSupported && (
-                      <button
-                        type="button"
-                        onClick={() => void handleOAuthConnect(conn.platform)}
-                        className="pixel-btn pixel-btn-neutral py-1 text-[11px]"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                        <span>Connect OAuth</span>
-                      </button>
+                      <>
+                        <button
+                          id={`btn-oauth-${conn.platform}`}
+                          type="button"
+                          disabled={isOAuthBusy}
+                          onClick={() => void handleOAuthConnect(conn.platform)}
+                          className={`pixel-btn py-1 text-[11px] ${
+                            conn.oauthConfigured ? 'pixel-btn-primary' : 'pixel-btn-neutral'
+                          }`}
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>
+                            {isOAuthBusy
+                              ? 'Menghubungkan...'
+                              : conn.oauthConfigured
+                                ? 'Connect OAuth'
+                                : 'Setup & Connect OAuth'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOauthSetupOpen((prev) => ({
+                              ...prev,
+                              [conn.platform]: !prev[conn.platform],
+                            }))
+                          }
+                          title="Atur Client ID & Secret OAuth"
+                          className="pixel-btn pixel-btn-neutral px-2 py-1 text-[11px]"
+                        >
+                          <Settings2 className="h-3 w-3" />
+                        </button>
+                      </>
                     )}
                     {conn.platform === 'tiktok' && (
                       <select
@@ -278,6 +414,158 @@ export const SettingsPanel: React.FC<Props> = ({
                 </div>
 
                 <p className="mt-1 text-[11px] text-[#685544]">{conn.apiGuide}</p>
+
+                {/* Inline OAuth Setup Panel directly inside the platform card */}
+                {conn.oauthSupported && isSetupOpen && (
+                  <div className="mt-2.5 space-y-2 rounded border-2 border-[#D96B27] bg-[#FFF8EE] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#2B2118]">
+                        Setup OAuth {conn.displayName} (Langsung dari Dashboard)
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          conn.oauthConfigured
+                            ? 'bg-[#3B7A57] text-[#FFFDF7]'
+                            : 'bg-[#D96B27] text-[#FFFDF7]'
+                        }`}
+                      >
+                        {conn.oauthConfigured ? 'Client ID Siap' : 'Perlu Client ID & Secret'}
+                      </span>
+                    </div>
+
+                    {conn.platform === 'youtube_shorts' ? (
+                      <ol className="list-decimal space-y-0.5 pl-4 text-[11px] text-[#4F3F32]">
+                        <li>
+                          Buka <strong>Google Cloud Console</strong> → aktifkan{' '}
+                          <strong>YouTube Data API v3</strong>.
+                        </li>
+                        <li>
+                          Buat <strong>OAuth Client ID (Web Application)</strong> lalu tempel{' '}
+                          <em>Authorized Redirect URI</em> di bawah ini.
+                        </li>
+                        <li>
+                          Masukkan <strong>Client ID</strong> & <strong>Client Secret</strong> di
+                          bawah lalu klik <strong>Simpan & Hubungkan Google</strong>.
+                        </li>
+                      </ol>
+                    ) : (
+                      <ol className="list-decimal space-y-0.5 pl-4 text-[11px] text-[#4F3F32]">
+                        <li>
+                          Buka <strong>TikTok Developer Portal</strong> → tambahkan produk{' '}
+                          <strong>Content Posting API</strong>.
+                        </li>
+                        <li>
+                          Tempel <em>Redirect URI</em> di bawah ini di pengaturan Login Kit / Web.
+                        </li>
+                        <li>
+                          Masukkan <strong>Client Key</strong> & <strong>Client Secret</strong> di
+                          bawah lalu klik <strong>Simpan & Hubungkan TikTok</strong>.
+                        </li>
+                      </ol>
+                    )}
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-bold text-[#2B2118]">
+                        Authorized Redirect URI (Salin & tempel di Console):
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          readOnly
+                          value={redirectUri}
+                          onFocus={(e) => e.target.select()}
+                          className="pixel-input flex-1 bg-[#F7F0E3] font-mono text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void copyRedirectUri(conn.platform, redirectUri)}
+                          className="pixel-btn pixel-btn-neutral shrink-0 py-1 text-[11px]"
+                        >
+                          {copiedUriFor === conn.platform ? (
+                            <Check className="h-3 w-3 text-[#3B7A57]" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{copiedUriFor === conn.platform ? 'Tersalin!' : 'Salin'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        id={`input-oauth-client-id-${conn.platform}`}
+                        className="pixel-input text-xs"
+                        placeholder={
+                          conn.platform === 'youtube_shorts'
+                            ? 'Google OAuth Client ID (...apps.googleusercontent.com)'
+                            : 'TikTok Client Key'
+                        }
+                        value={oauthClientIds[conn.platform] ?? ''}
+                        onChange={(e) =>
+                          setOauthClientIds((prev) => ({
+                            ...prev,
+                            [conn.platform]: e.target.value,
+                          }))
+                        }
+                      />
+                      <input
+                        id={`input-oauth-client-secret-${conn.platform}`}
+                        type="password"
+                        className="pixel-input text-xs"
+                        placeholder={
+                          conn.platform === 'youtube_shorts'
+                            ? 'Google OAuth Client Secret (GOCSPX-...)'
+                            : 'TikTok Client Secret'
+                        }
+                        value={oauthClientSecrets[conn.platform] ?? ''}
+                        onChange={(e) =>
+                          setOauthClientSecrets((prev) => ({
+                            ...prev,
+                            [conn.platform]: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+
+                    {cardError && (
+                      <div className="rounded border border-[#B83B3B] bg-[#FCE8E8] px-2.5 py-1.5 text-[11px] font-bold text-[#B83B3B]">
+                        {cardError}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOauthSetupOpen((prev) => ({ ...prev, [conn.platform]: false }))
+                        }
+                        className="pixel-btn pixel-btn-neutral py-1 text-[11px]"
+                      >
+                        Tutup
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isOAuthBusy}
+                        onClick={() => void handleSaveAndConnectOAuth(conn.platform)}
+                        className="pixel-btn pixel-btn-primary py-1 text-[11px]"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>
+                          {isOAuthBusy
+                            ? 'Menyimpan...'
+                            : conn.platform === 'youtube_shorts'
+                              ? 'Simpan & Hubungkan Google'
+                              : 'Simpan & Hubungkan TikTok'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {cardError && !isSetupOpen && (
+                  <div className="mt-2 rounded border border-[#B83B3B] bg-[#FCE8E8] px-2.5 py-1.5 text-[11px] font-bold text-[#B83B3B]">
+                    {cardError}
+                  </div>
+                )}
 
                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-12">
                   <input

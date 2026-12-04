@@ -204,6 +204,7 @@ export interface PlatformConnection {
   publishTarget: 'direct' | 'inbox';
   hasCredentials: boolean;
   oauthSupported: boolean;
+  oauthConfigured: boolean;
   apiGuide: string;
   maxChars: number;
   maxVideoSec: number;

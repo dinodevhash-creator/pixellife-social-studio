@@ -15,6 +15,7 @@ import {
 } from '../../shared/types.js';
 import { PlatformAdapterRegistry } from '../adapters/registry.js';
 import { AIService } from '../ai/provider.js';
+import { refreshYouTubeAccessToken } from '../auth/oauth.js';
 import { makeId, StudioRepository } from '../db/repository.js';
 import {
   checkFfmpegAvailable,
@@ -796,7 +797,24 @@ export class StudioOrchestrator extends EventEmitter {
     );
 
     try {
-      const result = await adapter.publish(existing, connection, secrets.accessToken, {
+      let effectiveToken = secrets.accessToken;
+      if (
+        existing.platform === 'youtube_shorts' &&
+        connection.mode === 'live' &&
+        secrets.refreshToken
+      ) {
+        try {
+          effectiveToken = await refreshYouTubeAccessToken(secrets.refreshToken, {
+            clientId: secrets.oauthClientId,
+            clientSecret: secrets.oauthClientSecret,
+          });
+          this.repo.updateConnection('youtube_shorts', { accessToken: effectiveToken });
+        } catch (refreshErr) {
+          console.warn('[Orchestrator] YouTube token refresh skipped:', refreshErr);
+        }
+      }
+
+      const result = await adapter.publish(existing, connection, effectiveToken, {
         mediaAsset,
         mediaFilePath,
         accountId: secrets.accountId,

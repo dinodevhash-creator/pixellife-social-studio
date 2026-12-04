@@ -54,6 +54,25 @@ export function App() {
   useEffect(() => {
     void refreshState();
 
+    // Detect OAuth redirect result from Google / TikTok callback
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const oauthStatus = params.get('oauth');
+      const oauthPlatform = params.get('platform') || 'OAuth';
+      const oauthReason = params.get('reason');
+      if (oauthStatus === 'connected') {
+        setActiveTab('settings');
+        showToast(`Akun ${oauthPlatform.replace('_', ' ')} berhasil terhubung & Mode Live aktif!`);
+        window.history.replaceState({}, '', window.location.pathname);
+      } else if (oauthStatus === 'error') {
+        setActiveTab('settings');
+        showToast(
+          `Koneksi OAuth gagal (${oauthReason || 'dibatalkan'}). Periksa Redirect URI & Client ID/Secret.`,
+        );
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    }
+
     const unsubscribe = api.subscribeEvents((evt: StudioEvent) => {
       setState((prev) => {
         if (evt.type === 'state_sync') {
