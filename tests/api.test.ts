@@ -102,4 +102,25 @@ describe('Express REST API Endpoints', () => {
     expect(jobsRes.status).toBe(200);
     expect(jobsRes.body.length).toBeGreaterThanOrEqual(3);
   }, 60_000);
+
+  it('enforces STUDIO_ACCESS_PASSWORD on /api/state while keeping /api/health public', async () => {
+    const { app: guardedApp } = createStudioApp({
+      dbPath: ':memory:',
+      mediaDir: tmpMediaDir,
+      stepDelayMs: 0,
+      accessPassword: 'super-secret-password',
+    });
+
+    const health = await request(guardedApp).get('/api/health');
+    expect(health.status).toBe(200);
+
+    const denied = await request(guardedApp).get('/api/state');
+    expect(denied.status).toBe(401);
+
+    const allowed = await request(guardedApp)
+      .get('/api/state')
+      .auth('admin', 'super-secret-password');
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.agents).toHaveLength(5);
+  });
 });

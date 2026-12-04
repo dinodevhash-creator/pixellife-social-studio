@@ -20,6 +20,7 @@
     "multer": "^2.5.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "tsx": "^4.19.2",
     "zod": "^3.24.1"
   },
   "devDependencies": {
@@ -35,7 +36,6 @@
     "concurrently": "^9.1.2",
     "supertest": "^7.0.0",
     "tailwindcss": "^4.0.9",
-    "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.11",
     "vitest": "^3.0.4"

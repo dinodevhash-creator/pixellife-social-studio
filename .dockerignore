@@ -1,0 +1,10 @@
+node_modules
+dist
+data
+.git
+.github
+.env
+*.log
+tests
+README.md
+DEPLOY_FLY.md

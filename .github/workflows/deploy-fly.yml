@@ -1,0 +1,76 @@
+name: Deploy to Fly.io
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: fly-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Video Studio to Fly.io (Singapore)
+    runs-on: ubuntu-latest
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      FLY_APP_NAME: pixellife-social-studio-dino
+      FLY_REGION: sin
+    steps:
+      - name: Check FLY_API_TOKEN secret
+        id: check_token
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::FLY_API_TOKEN belum disetel di GitHub Repository Secrets. Tambahkan FLY_API_TOKEN di Settings -> Secrets and variables -> Actions lalu jalankan ulang workflow ini."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check_token.outputs.configured == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup flyctl
+        if: steps.check_token.outputs.configured == 'true'
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Ensure Fly app exists
+        if: steps.check_token.outputs.configured == 'true'
+        run: |
+          if ! flyctl status --app "$FLY_APP_NAME" >/dev/null 2>&1; then
+            echo "Creating Fly app $FLY_APP_NAME..."
+            flyctl apps create "$FLY_APP_NAME" --org personal
+          else
+            echo "Fly app $FLY_APP_NAME already exists."
+          fi
+
+      - name: Ensure 3GB persistent volume exists in Singapore
+        if: steps.check_token.outputs.configured == 'true'
+        run: |
+          if ! flyctl volumes list --app "$FLY_APP_NAME" --json | grep -q '"Name": *"pixellife_data"'; then
+            echo "Creating 3GB persistent volume pixellife_data in $FLY_REGION..."
+            flyctl volumes create pixellife_data --app "$FLY_APP_NAME" --region "$FLY_REGION" --size 3 --yes
+          else
+            echo "Volume pixellife_data already exists."
+          fi
+
+      - name: Deploy single-machine Video Studio to Fly.io
+        if: steps.check_token.outputs.configured == 'true'
+        run: flyctl deploy --remote-only --ha=false --app "$FLY_APP_NAME"
+
+      - name: Verify production health & FFmpeg readiness
+        if: steps.check_token.outputs.configured == 'true'
+        run: |
+          echo "Checking https://${FLY_APP_NAME}.fly.dev/api/health ..."
+          for i in 1 2 3 4 5; do
+            if RESP=$(curl -fsS "https://${FLY_APP_NAME}.fly.dev/api/health"); then
+              echo "Health response: $RESP"
+              echo "$RESP" | grep -q '"ffmpegAvailable":true'
+              exit 0
+            fi
+            sleep 4
+          done
+          echo "Health check failed!"
+          exit 1

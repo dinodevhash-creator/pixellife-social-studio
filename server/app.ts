@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
@@ -42,6 +43,7 @@ export function createStudioApp(opts?: {
   mediaDir?: string;
   stepDelayMs?: number;
   apiKey?: string;
+  accessPassword?: string;
 }): AppContext {
   const db = createDatabase(opts?.dbPath);
   const repo = new StudioRepository(db);
@@ -77,6 +79,41 @@ export function createStudioApp(opts?: {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '2mb' }));
+
+  // Optional Basic Auth guard for public cloud servers (Fly.io)
+  const configuredPassword = (
+    opts?.accessPassword ??
+    process.env.STUDIO_ACCESS_PASSWORD ??
+    ''
+  ).trim();
+
+  if (configuredPassword) {
+    app.use((req, res, next) => {
+      // Allow Fly.io health check, Meta Instagram Reels video pulls, and OAuth callbacks
+      if (
+        req.path === '/api/health' ||
+        (req.method === 'GET' && req.path.startsWith('/api/media/')) ||
+        (req.method === 'GET' && /^\/api\/oauth\/[^/]+\/callback$/.test(req.path))
+      ) {
+        return next();
+      }
+
+      const authHeader = req.headers.authorization || '';
+      if (authHeader.startsWith('Basic ')) {
+        const decoded = Buffer.from(authHeader.slice(6), 'base64').toString('utf8');
+        const sep = decoded.indexOf(':');
+        const providedPass = sep >= 0 ? decoded.slice(sep + 1) : '';
+        const a = Buffer.from(providedPass);
+        const b = Buffer.from(configuredPassword);
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+          return next();
+        }
+      }
+
+      res.setHeader('WWW-Authenticate', 'Basic realm="PixelLife Social Studio"');
+      res.status(401).json({ error: 'Authentication required' });
+    });
+  }
 
   // Health
   app.get('/api/health', async (_req, res) => {

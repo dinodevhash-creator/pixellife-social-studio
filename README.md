@@ -42,7 +42,9 @@ npm run dev
 - Frontend: `http://localhost:5173`
 - Backend API: `http://localhost:3001`
 
-### Menjalankan dengan Docker (Termasuk FFmpeg & TTS)
+### Menjalankan dengan Docker atau Deploy 24/7 ke Fly.io (Singapore)
+
+Lihat panduan lengkap 2 langkah di [DEPLOY_FLY.md](./DEPLOY_FLY.md) untuk mengaktifkan auto-deploy GitHub Actions ke **Fly.io** (region `sin`, 1GB RAM + 512MB swap, Persistent Volume 3GB untuk SQLite & MP4).
 
 ```bash
 docker build -t pixellife-social-studio .
