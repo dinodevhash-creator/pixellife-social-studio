@@ -1,0 +1,268 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { FetchLike } from '../adapters/live/types.js';
+import { makeId } from '../db/repository.js';
+
+export interface GoogleDriveFileItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  modifiedTime: string;
+  thumbnailLink: string | null;
+  durationSec: number | null;
+  width: number | null;
+  height: number | null;
+}
+
+const MAX_IMPORT_BYTES = 200 * 1024 * 1024; // 200MB safety cap
+
+/**
+ * Extracts a Google Drive File ID or Folder ID from common Drive URLs or raw IDs.
+ */
+export function extractDriveFileId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Match /file/d/<ID>, /d/<ID>, /folders/<ID>
+  const pathMatch = trimmed.match(/\/(?:file\/d|d|folders)\/([a-zA-Z0-9_-]{10,})/);
+  if (pathMatch?.[1]) return pathMatch[1];
+
+  // Match ?id=<ID> or &id=<ID>
+  const queryMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (queryMatch?.[1]) return queryMatch[1];
+
+  // Raw Drive ID (alphanumeric, underscore, dash, typically 25-44 chars)
+  if (/^[a-zA-Z0-9_-]{10,}$/.test(trimmed)) return trimmed;
+
+  return null;
+}
+
+function escapeDriveQuery(str: string): string {
+  return str.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+export async function listGoogleDriveVideos(
+  accessToken: string,
+  opts?: {
+    query?: string;
+    folder?: string;
+    pageSize?: number;
+    fetchFn?: FetchLike;
+  },
+): Promise<GoogleDriveFileItem[]> {
+  const fetcher = opts?.fetchFn ?? fetch;
+  const clauses = ["mimeType contains 'video/'", 'trashed = false'];
+
+  if (opts?.folder?.trim()) {
+    const folderId = extractDriveFileId(opts.folder);
+    if (!folderId) {
+      throw new Error('Link atau Folder ID Google Drive tidak valid.');
+    }
+    clauses.push(`'${escapeDriveQuery(folderId)}' in parents`);
+  }
+
+  if (opts?.query?.trim()) {
+    clauses.push(`name contains '${escapeDriveQuery(opts.query.trim())}'`);
+  }
+
+  const params = new URLSearchParams({
+    q: clauses.join(' and '),
+    orderBy: 'modifiedTime desc',
+    pageSize: String(Math.min(50, Math.max(1, opts?.pageSize ?? 24))),
+    fields:
+      'files(id,name,mimeType,size,modifiedTime,thumbnailLink,videoMediaMetadata(width,height,durationMillis))',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+
+  const res = await fetcher(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (res.status === 401 || res.status === 403) {
+    const errText = await res.text();
+    const err = new Error(
+      `Izin Google Drive belum aktif (${res.status}): ${errText.slice(0, 180)}`,
+    ) as Error & { needsDriveScope?: boolean };
+    err.needsDriveScope = true;
+    throw err;
+  }
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Google Drive API gagal (${res.status}): ${errText.slice(0, 180)}`);
+  }
+
+  const data = (await res.json()) as {
+    files?: Array<{
+      id: string;
+      name: string;
+      mimeType: string;
+      size?: string;
+      modifiedTime?: string;
+      thumbnailLink?: string;
+      videoMediaMetadata?: {
+        width?: number;
+        height?: number;
+        durationMillis?: string;
+      };
+    }>;
+  };
+
+  return (data.files ?? []).map((f) => ({
+    id: f.id,
+    name: f.name,
+    mimeType: f.mimeType,
+    sizeBytes: Number(f.size ?? 0),
+    modifiedTime: f.modifiedTime ?? new Date().toISOString(),
+    thumbnailLink: f.thumbnailLink ?? null,
+    durationSec: f.videoMediaMetadata?.durationMillis
+      ? Number((Number(f.videoMediaMetadata.durationMillis) / 1000).toFixed(1))
+      : null,
+    width: f.videoMediaMetadata?.width ?? null,
+    height: f.videoMediaMetadata?.height ?? null,
+  }));
+}
+
+function parseFilenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const utf8Match = header.match(/filename\*=UTF-8''([^;\r\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch {
+      return utf8Match[1];
+    }
+  }
+  const plainMatch = header.match(/filename="?([^";\r\n]+)"?/i);
+  return plainMatch?.[1] ?? null;
+}
+
+function inferSafeExtension(filename: string, mimeType: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  if (['.mp4', '.mov', '.webm', '.mkv'].includes(ext)) return ext;
+  if (mimeType.includes('quicktime')) return '.mov';
+  if (mimeType.includes('webm')) return '.webm';
+  if (mimeType.includes('matroska')) return '.mkv';
+  return '.mp4';
+}
+
+async function streamResponseToDisk(res: Response, destPath: string): Promise<number> {
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > MAX_IMPORT_BYTES) {
+      throw new Error('Ukuran file melebihi batas maksimal 200MB.');
+    }
+    fs.writeFileSync(destPath, buf);
+    return buf.byteLength;
+  }
+
+  let written = 0;
+  const nodeReadable = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
+  nodeReadable.on('data', (chunk: Buffer) => {
+    written += chunk.byteLength;
+    if (written > MAX_IMPORT_BYTES) {
+      nodeReadable.destroy(new Error('Ukuran file melebihi batas maksimal 200MB.'));
+    }
+  });
+
+  const outStream = fs.createWriteStream(destPath);
+  try {
+    await pipeline(nodeReadable, outStream);
+    return written;
+  } catch (err) {
+    if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    throw err;
+  }
+}
+
+export async function downloadGoogleDriveFile(opts: {
+  fileId: string;
+  destDir: string;
+  preferredName?: string;
+  accessToken?: string | null;
+  fetchFn?: FetchLike;
+}): Promise<{
+  filename: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  method: 'oauth' | 'public_link';
+}> {
+  const fetcher = opts.fetchFn ?? fetch;
+  fs.mkdirSync(opts.destDir, { recursive: true });
+
+  let originalName = opts.preferredName?.trim() || `gdrive-${opts.fileId.slice(0, 8)}.mp4`;
+  let mimeType = 'video/mp4';
+  let mediaRes: Response | null = null;
+  let method: 'oauth' | 'public_link' = 'public_link';
+
+  // Path 1: Try Google Drive API v3 via OAuth if token is available
+  if (opts.accessToken) {
+    const metaRes = await fetcher(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(opts.fileId)}?fields=id,name,mimeType,size&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${opts.accessToken}` } },
+    );
+
+    if (metaRes.ok) {
+      const meta = (await metaRes.json()) as {
+        name?: string;
+        mimeType?: string;
+        size?: string;
+      };
+      if (meta.name) originalName = meta.name;
+      if (meta.mimeType) mimeType = meta.mimeType;
+      if (meta.size && Number(meta.size) > MAX_IMPORT_BYTES) {
+        throw new Error('Ukuran file Google Drive melebihi batas maksimal 200MB.');
+      }
+
+      const dlRes = await fetcher(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(opts.fileId)}?alt=media&supportsAllDrives=true`,
+        { headers: { Authorization: `Bearer ${opts.accessToken}` } },
+      );
+      if (dlRes.ok) {
+        mediaRes = dlRes;
+        method = 'oauth';
+      }
+    }
+  }
+
+  // Path 2: Fallback to Public Link Download (Anyone with the link)
+  if (!mediaRes) {
+    const publicUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(opts.fileId)}&export=download&confirm=t`;
+    const pubRes = await fetcher(publicUrl, { redirect: 'follow' });
+    if (!pubRes.ok) {
+      throw new Error(
+        `Gagal mengunduh dari Google Drive (HTTP ${pubRes.status}). Pastikan akses file "Anyone with the link" atau hubungkan Google Drive OAuth.`,
+      );
+    }
+
+    const ct = (pubRes.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html')) {
+      throw new Error(
+        'File Google Drive bersifat privat atau memerlukan izin akses. Ubah sharing ke "Anyone with the link" atau klik "Hubungkan Google Drive" terlebih dahulu.',
+      );
+    }
+
+    const dispName = parseFilenameFromDisposition(pubRes.headers.get('content-disposition'));
+    if (dispName) originalName = dispName;
+    if (ct && !ct.includes('octet-stream')) mimeType = ct.split(';')[0].trim();
+    mediaRes = pubRes;
+    method = 'public_link';
+  }
+
+  const ext = inferSafeExtension(originalName, mimeType);
+  const filename = `${makeId('gd')}${ext}`;
+  const destPath = path.join(opts.destDir, filename);
+
+  const sizeBytes = await streamResponseToDisk(mediaRes, destPath);
+  if (sizeBytes < 32) {
+    if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    throw new Error('File yang diunduh dari Google Drive kosong atau rusak.');
+  }
+
+  return { filename, originalName, mimeType, sizeBytes, method };
+}

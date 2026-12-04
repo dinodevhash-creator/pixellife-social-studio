@@ -3,10 +3,15 @@ import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  CloudDownload,
   Download,
+  ExternalLink,
   Film,
+  FolderOpen,
+  Link2,
   RefreshCw,
   Scissors,
+  Search,
   Send,
   Sparkles,
   Upload,
@@ -75,11 +80,90 @@ export const VideoStudioPanel: React.FC<Props> = ({
   const [distributing, setDistributing] = useState(false);
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
 
+  // Google Drive Import & Browser state
+  const [driveTab, setDriveTab] = useState<'link' | 'browse'>('link');
+  const [driveUrlInput, setDriveUrlInput] = useState('');
+  const [driveImportingId, setDriveImportingId] = useState<string | null>(null);
+  const [driveSearchQ, setDriveSearchQ] = useState('');
+  const [driveFolderInput, setDriveFolderInput] = useState('');
+  const [driveFiles, setDriveFiles] = useState<
+    Array<{
+      id: string;
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+      modifiedTime: string;
+      thumbnailLink: string | null;
+      durationSec: number | null;
+      width: number | null;
+      height: number | null;
+    }>
+  >([]);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveNeedsScope, setDriveNeedsScope] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [driveLoadedOnce, setDriveLoadedOnce] = useState(false);
+
   const selectedMedia =
     mediaAssets.find((m) => m.id === selectedMediaId) ?? mediaAssets[0] ?? null;
 
   const scriptContents = contents.filter((c) => c.videoScript.length > 0);
   const isStandalone = api.isStandalone();
+
+  const handleLoadDriveFiles = async () => {
+    setDriveLoading(true);
+    setDriveError(null);
+    try {
+      const res = await api.listGoogleDriveFiles({
+        q: driveSearchQ.trim() || undefined,
+        folder: driveFolderInput.trim() || undefined,
+      });
+      setDriveFiles(res.files);
+      setDriveNeedsScope(res.needsDriveScope);
+      setDriveError(res.error ?? null);
+      setDriveLoadedOnce(true);
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Gagal memuat Google Drive.');
+    } finally {
+      setDriveLoading(false);
+    }
+  };
+
+  const handleImportFromDrive = async (fileUrlOrId: string, fileName?: string) => {
+    const clean = fileUrlOrId.trim();
+    if (!clean) return;
+    setDriveImportingId(clean);
+    setDriveError(null);
+    try {
+      const res = await api.importFromGoogleDrive({ fileUrlOrId: clean, fileName });
+      setSelectedMediaId(res.asset.id);
+      if (clean === driveUrlInput.trim()) setDriveUrlInput('');
+      onNotify(
+        `Video "${res.asset.originalName}" berhasil diimpor dari Google Drive (${res.asset.aspectRatio}, ${res.asset.durationSec}s)!`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Import Google Drive gagal.';
+      setDriveError(msg);
+      onNotify(msg);
+    } finally {
+      setDriveImportingId(null);
+    }
+  };
+
+  const handleConnectGoogleDriveOAuth = async () => {
+    try {
+      const info = await api.getOAuthStart('youtube_shorts');
+      if (info.configured && info.authorizeUrl) {
+        window.location.assign(info.authorizeUrl);
+        return;
+      }
+      setDriveError(
+        'Client ID & Client Secret Google belum disetel. Atur dulu di tab Settings & Adapters → YouTube Shorts.',
+      );
+    } catch (err) {
+      setDriveError(err instanceof Error ? err.message : 'Gagal membuka Google OAuth.');
+    }
+  };
 
   const togglePlatform = (p: PlatformId) => {
     setTargetPlatforms((prev) =>
@@ -335,12 +419,169 @@ export const VideoStudioPanel: React.FC<Props> = ({
                 })}
                 {mediaAssets.length === 0 && (
                   <p className="py-4 text-center text-xs text-[#8C7865]">
-                    Belum ada video. Klik <strong>Render Video MP4 9:16</strong> atau upload video
-                    Anda di atas.
+                    Belum ada video. Klik <strong>Render Video MP4 9:16</strong>, upload video, atau
+                    impor dari Google Drive.
                   </p>
                 )}
               </div>
             </div>
+          </div>
+
+          {/* 3. Import dari Google Drive (Link Publik / Browse Drive Pribadi) */}
+          <div className="pixel-panel p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#E5D7C0] pb-2.5">
+              <div className="flex items-center gap-2">
+                <CloudDownload className="h-4 w-4 text-[#3B7A57]" />
+                <h2 className="font-pixel text-sm font-bold text-[#2B2118]">
+                  Import Google Drive
+                </h2>
+              </div>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => setDriveTab('link')}
+                  className={`rounded border-2 px-2 py-0.5 text-[11px] font-bold ${
+                    driveTab === 'link'
+                      ? 'border-[#2B2118] bg-[#2B2118] text-[#FFFDF7]'
+                      : 'border-[#D9CBB5] bg-[#FFFDF7] text-[#685544]'
+                  }`}
+                >
+                  <Link2 className="mr-1 inline h-3 w-3" />
+                  Link / ID
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDriveTab('browse');
+                    if (!driveLoadedOnce && !isStandalone) {
+                      void handleLoadDriveFiles();
+                    }
+                  }}
+                  className={`rounded border-2 px-2 py-0.5 text-[11px] font-bold ${
+                    driveTab === 'browse'
+                      ? 'border-[#2B2118] bg-[#2B2118] text-[#FFFDF7]'
+                      : 'border-[#D9CBB5] bg-[#FFFDF7] text-[#685544]'
+                  }`}
+                >
+                  <FolderOpen className="mr-1 inline h-3 w-3" />
+                  Browse Drive
+                </button>
+              </div>
+            </div>
+
+            {driveTab === 'link' ? (
+              <div className="mt-3 space-y-2 text-xs">
+                <p className="text-[11px] text-[#685544]">
+                  Tempel link Google Drive (<em>Anyone with the link</em> atau file privat jika
+                  sudah login Google OAuth):
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    id="input-gdrive-url"
+                    className="pixel-input flex-1 text-xs"
+                    placeholder="https://drive.google.com/file/d/.../view"
+                    value={driveUrlInput}
+                    onChange={(e) => setDriveUrlInput(e.target.value)}
+                  />
+                  <button
+                    id="btn-gdrive-import-link"
+                    type="button"
+                    disabled={Boolean(driveImportingId) || !driveUrlInput.trim() || isStandalone}
+                    onClick={() => void handleImportFromDrive(driveUrlInput)}
+                    className="pixel-btn pixel-btn-sage shrink-0"
+                  >
+                    <CloudDownload className="h-3.5 w-3.5" />
+                    <span>{driveImportingId === driveUrlInput.trim() ? 'Mengimpor...' : 'Import'}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3 space-y-2.5 text-xs">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    className="pixel-input text-xs"
+                    placeholder="Cari nama video..."
+                    value={driveSearchQ}
+                    onChange={(e) => setDriveSearchQ(e.target.value)}
+                  />
+                  <input
+                    className="pixel-input text-xs"
+                    placeholder="URL / ID Folder Drive (opsional)"
+                    value={driveFolderInput}
+                    onChange={(e) => setDriveFolderInput(e.target.value)}
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={driveLoading || isStandalone}
+                    onClick={() => void handleLoadDriveFiles()}
+                    className="pixel-btn pixel-btn-neutral flex-1 py-1.5 text-xs"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    <span>{driveLoading ? 'Memuat Drive...' : 'Muat Video dari Drive'}</span>
+                  </button>
+                  {driveNeedsScope && (
+                    <button
+                      type="button"
+                      onClick={() => void handleConnectGoogleDriveOAuth()}
+                      className="pixel-btn pixel-btn-primary py-1.5 text-xs"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Hubungkan Google Drive</span>
+                    </button>
+                  )}
+                </div>
+
+                {driveFiles.length > 0 && (
+                  <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+                    {driveFiles.map((f) => (
+                      <div
+                        key={f.id}
+                        className="flex items-center justify-between gap-2 rounded border border-[#D9CBB5] bg-[#F7F0E3] px-2.5 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-bold text-[#2B2118]">{f.name}</div>
+                          <div className="text-[10px] text-[#685544]">
+                            {(f.sizeBytes / (1024 * 1024)).toFixed(1)} MB
+                            {f.durationSec ? ` • ${f.durationSec}s` : ''}
+                            {f.width && f.height ? ` • ${f.width}×${f.height}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(driveImportingId)}
+                          onClick={() => void handleImportFromDrive(f.id, f.name)}
+                          className="pixel-btn pixel-btn-sage shrink-0 py-1 text-[11px]"
+                        >
+                          {driveImportingId === f.id ? 'Unduh...' : 'Import'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {driveLoadedOnce && !driveLoading && !driveError && driveFiles.length === 0 && (
+                  <p className="py-3 text-center text-[11px] text-[#8C7865]">
+                    Tidak ditemukan file video yang cocok di Google Drive Anda.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {driveError && (
+              <div className="mt-2.5 space-y-1.5 rounded border border-[#B83B3B] bg-[#FCE8E8] p-2.5 text-[11px] text-[#B83B3B]">
+                <div className="font-bold">{driveError}</div>
+                {driveNeedsScope && (
+                  <div className="text-[#4F3F32]">
+                    Pastikan <strong>Google Drive API</strong> sudah diaktifkan di Google Cloud
+                    Console yang sama, lalu klik <strong>Hubungkan Google Drive</strong> untuk
+                    memberikan izin baca Drive.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

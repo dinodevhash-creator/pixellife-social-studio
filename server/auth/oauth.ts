@@ -54,7 +54,7 @@ export function buildOAuthStartUrl(
       redirect_uri: redirectUri,
       response_type: 'code',
       scope:
-        'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly',
+        'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/drive.readonly',
       access_type: 'offline',
       prompt: 'consent',
     });

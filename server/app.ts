@@ -18,6 +18,11 @@ import { fetchAuthenticatedProfile } from './auth/profileSync.js';
 import { createDatabase } from './db/database.js';
 import { makeId, StudioRepository } from './db/repository.js';
 import { getLastFfmpegError } from './video/ffmpegUtils.js';
+import {
+  downloadGoogleDriveFile,
+  extractDriveFileId,
+  listGoogleDriveVideos,
+} from './video/googleDrive.js';
 import { generatePixelCardSvg } from './visuals/pixelCardGenerator.js';
 
 export interface AppContext {
@@ -313,6 +318,105 @@ export function createStudioApp(opts?: {
       res.status(201).json(result);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Generate video gagal' });
+    }
+  });
+
+  // Helper to get a fresh Google access token from the YouTube/Google OAuth connection
+  const getFreshGoogleToken = async (): Promise<string | null> => {
+    const secrets = repo.getConnectionSecrets('youtube_shorts');
+    let token = secrets.accessToken;
+    if (secrets.refreshToken) {
+      try {
+        token = await refreshYouTubeAccessToken(secrets.refreshToken, {
+          clientId: secrets.oauthClientId,
+          clientSecret: secrets.oauthClientSecret,
+        });
+        repo.updateConnection('youtube_shorts', { accessToken: token });
+      } catch (err) {
+        console.warn('[GoogleDrive] Token refresh warning:', err);
+      }
+    }
+    return token;
+  };
+
+  app.get('/api/gdrive/files', async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const folder = typeof req.query.folder === 'string' ? req.query.folder : undefined;
+    const token = await getFreshGoogleToken();
+
+    if (!token) {
+      res.json({
+        connected: false,
+        needsDriveScope: true,
+        files: [],
+        error: 'Hubungkan Google OAuth (YouTube Shorts / Google Drive) untuk menjelajah folder Drive pribadi.',
+      });
+      return;
+    }
+
+    try {
+      const files = await listGoogleDriveVideos(token, { query: q, folder });
+      res.json({ connected: true, needsDriveScope: false, files });
+    } catch (err) {
+      const needsDriveScope = Boolean(
+        err && typeof err === 'object' && 'needsDriveScope' in err && (err as { needsDriveScope?: boolean }).needsDriveScope,
+      );
+      res.json({
+        connected: !needsDriveScope,
+        needsDriveScope,
+        files: [],
+        error: err instanceof Error ? err.message : 'Gagal membaca Google Drive.',
+      });
+    }
+  });
+
+  app.post('/api/gdrive/import', async (req, res) => {
+    const schema = z.object({
+      fileUrlOrId: z.string().min(4).max(500),
+      fileName: z.string().max(180).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Masukkan link atau File ID Google Drive yang valid.' });
+      return;
+    }
+
+    const fileId = extractDriveFileId(parsed.data.fileUrlOrId);
+    if (!fileId) {
+      res.status(400).json({
+        error: 'Format link Google Drive tidak dikenali. Tempel URL file Drive atau File ID.',
+      });
+      return;
+    }
+
+    try {
+      const token = await getFreshGoogleToken();
+      const downloaded = await downloadGoogleDriveFile({
+        fileId,
+        destDir: orchestrator.mediaDir,
+        preferredName: parsed.data.fileName,
+        accessToken: token,
+      });
+
+      const asset = await orchestrator.registerUploadedVideo({
+        filename: downloaded.filename,
+        originalName: downloaded.originalName,
+        mimeType: downloaded.mimeType,
+      });
+
+      repo.addLog(
+        null,
+        'Sora',
+        'success',
+        'gdrive_imported',
+        `Video "${asset.originalName}" diimpor dari Google Drive (${downloaded.method === 'oauth' ? 'Drive OAuth' : 'Public Link'}).`,
+      );
+      orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+      res.status(201).json({ asset, method: downloaded.method });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengimpor file dari Google Drive.',
+      });
     }
   });
 

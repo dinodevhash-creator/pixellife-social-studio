@@ -116,6 +116,53 @@ export const api = {
     });
   },
 
+  listGoogleDriveFiles: async (opts?: {
+    q?: string;
+    folder?: string;
+  }): Promise<{
+    connected: boolean;
+    needsDriveScope: boolean;
+    files: Array<{
+      id: string;
+      name: string;
+      mimeType: string;
+      sizeBytes: number;
+      modifiedTime: string;
+      thumbnailLink: string | null;
+      durationSec: number | null;
+      width: number | null;
+      height: number | null;
+    }>;
+    error?: string;
+  }> => {
+    if (useStandalone) {
+      return {
+        connected: false,
+        needsDriveScope: true,
+        files: [],
+        error: 'Import Google Drive hanya tersedia di Full-Stack Server (Fly.io / lokal).',
+      };
+    }
+    const params = new URLSearchParams();
+    if (opts?.q) params.set('q', opts.q);
+    if (opts?.folder) params.set('folder', opts.folder);
+    const qs = params.toString();
+    return request(`/api/gdrive/files${qs ? `?${qs}` : ''}`);
+  },
+
+  importFromGoogleDrive: async (opts: {
+    fileUrlOrId: string;
+    fileName?: string;
+  }): Promise<{ asset: MediaAsset; method: 'oauth' | 'public_link' }> => {
+    if (useStandalone) {
+      throw new Error('Import Google Drive hanya tersedia di Full-Stack Server (Fly.io / lokal).');
+    }
+    return request('/api/gdrive/import', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  },
+
   distributeVideo: async (opts: {
     mediaAssetId: string;
     platforms: PlatformId[];
