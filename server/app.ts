@@ -1,0 +1,349 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import cors from 'cors';
+import express, { type Express, type Request, type Response } from 'express';
+import { z } from 'zod';
+import { ALL_PLATFORMS, type PlatformId, type StudioEvent } from '../shared/types.js';
+import { PlatformAdapterRegistry } from './adapters/registry.js';
+import { StudioOrchestrator } from './agents/orchestrator.js';
+import { AIService } from './ai/provider.js';
+import { createDatabase } from './db/database.js';
+import { StudioRepository } from './db/repository.js';
+import { generatePixelCardSvg } from './visuals/pixelCardGenerator.js';
+
+export interface AppContext {
+  app: Express;
+  orchestrator: StudioOrchestrator;
+  repo: StudioRepository;
+  ai: AIService;
+}
+
+const PlatformEnum = z.enum(ALL_PLATFORMS as [PlatformId, ...PlatformId[]]);
+
+const BrandUpdateSchema = z.object({
+  name: z.string().min(1).max(80).optional(),
+  handle: z.string().min(1).max(60).optional(),
+  niche: z.string().min(2).max(300).optional(),
+  targetAudience: z.string().min(2).max(300).optional(),
+  toneOfVoice: z.string().min(2).max(200).optional(),
+  language: z.enum(['id', 'en']).optional(),
+  contentPillars: z.array(z.string().min(1)).max(10).optional(),
+  activePlatforms: z.array(PlatformEnum).min(1).optional(),
+  autoApprove: z.boolean().optional(),
+  autoReply: z.boolean().optional(),
+  autopilotEnabled: z.boolean().optional(),
+  autopilotIntervalMin: z.number().int().min(1).max(1440).optional(),
+});
+
+export function createStudioApp(opts?: {
+  dbPath?: string;
+  stepDelayMs?: number;
+  apiKey?: string;
+}): AppContext {
+  const db = createDatabase(opts?.dbPath);
+  const repo = new StudioRepository(db);
+
+  const savedForceDemo = repo.getSetting('force_demo_mode') === 'true';
+  const savedModel = repo.getSetting('gemini_model') || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const savedApiKey = repo.getSetting('gemini_api_key') || opts?.apiKey || process.env.GEMINI_API_KEY || '';
+
+  const ai = new AIService({
+    apiKey: savedApiKey,
+    model: savedModel,
+    forceDemoMode: savedForceDemo,
+  });
+
+  const adapters = new PlatformAdapterRegistry();
+  const orchestrator = new StudioOrchestrator(repo, ai, adapters, {
+    stepDelayMs: opts?.stepDelayMs,
+  });
+
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '2mb' }));
+
+  // Health
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'pixellife-social-studio' });
+  });
+
+  // Full snapshot
+  app.get('/api/state', (_req, res) => {
+    res.json(orchestrator.getSnapshot());
+  });
+
+  // Real-time SSE stream
+  app.get('/api/events', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const send = (evt: StudioEvent) => {
+      res.write(`data: ${JSON.stringify(evt)}\n\n`);
+    };
+
+    // Send immediate sync event
+    send({
+      type: 'state_sync',
+      payload: orchestrator.getSnapshot(),
+      timestamp: new Date().toISOString(),
+    });
+
+    const listener = (evt: StudioEvent) => send(evt);
+    orchestrator.on('studio_event', listener);
+
+    const heartbeat = setInterval(() => {
+      res.write(': heartbeat\n\n');
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      orchestrator.off('studio_event', listener);
+    });
+  });
+
+  // Brand Profile
+  app.put('/api/brand', (req, res) => {
+    const parsed = BrandUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    const updated = repo.updateBrand(parsed.data);
+    repo.addLog(null, null, 'info', 'brand_updated', `Profil brand "${updated.name}" diperbarui.`);
+    orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+    res.json(updated);
+  });
+
+  // Agent Coffee Break
+  app.post('/api/agents/:id/coffee-break', (req, res) => {
+    try {
+      const updated = orchestrator.sendAgentToCoffeeBreak(req.params.id);
+      res.json(updated);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Agent not found' });
+    }
+  });
+
+  // Run full multi-agent content pipeline
+  app.post('/api/pipeline/run', async (req, res) => {
+    const schema = z.object({
+      platforms: z.array(PlatformEnum).optional(),
+      topicHint: z.string().max(200).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const items = await orchestrator.runContentCycle(parsed.data);
+      res.status(201).json({ items, count: items.length });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Pipeline failed' });
+    }
+  });
+
+  // Content CRUD & Approval actions
+  app.get('/api/content', (_req, res) => {
+    res.json(repo.listContents());
+  });
+
+  app.patch('/api/content/:id', (req, res) => {
+    const existing = repo.getContent(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Content not found' });
+      return;
+    }
+    const schema = z.object({
+      hook: z.string().optional(),
+      caption: z.string().optional(),
+      hashtags: z.array(z.string()).optional(),
+      scheduledAt: z.string().nullable().optional(),
+      visualSpec: z
+        .object({
+          theme: z.enum(['sunny_day', 'sunset_cozy', 'neon_night', 'forest_mint', 'terracotta_warm']),
+          headline: z.string(),
+          subheadline: z.string(),
+          badgeText: z.string(),
+          mascotIcon: z.enum(['coffee', 'sparkle', 'rocket', 'chart', 'camera', 'heart', 'laptop']),
+          aspectRatio: z.enum(['1:1', '16:9', '9:16']),
+          ctaText: z.string(),
+          accentColor: z.string(),
+        })
+        .optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    const brand = repo.getBrand();
+    const nextSpec = parsed.data.visualSpec ?? existing.visualSpec;
+    const visualSvg = parsed.data.visualSpec
+      ? generatePixelCardSvg(nextSpec, brand.name, existing.platform)
+      : existing.visualSvg;
+
+    const updated = repo.updateContent(req.params.id, {
+      ...parsed.data,
+      visualSpec: nextSpec,
+      visualSvg,
+    });
+    orchestrator.emitEvent('content_update', updated);
+    res.json(updated);
+  });
+
+  app.post('/api/content/:id/approve', (req, res) => {
+    try {
+      const scheduledAt =
+        typeof req.body?.scheduledAt === 'string' ? req.body.scheduledAt : undefined;
+      const updated = orchestrator.approveAndSchedule(req.params.id, scheduledAt);
+      res.json(updated);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Not found' });
+    }
+  });
+
+  app.post('/api/content/:id/revise', async (req, res) => {
+    const feedback = typeof req.body?.feedback === 'string' ? req.body.feedback.trim() : '';
+    if (!feedback) {
+      res.status(400).json({ error: 'Catatan revisi tidak boleh kosong.' });
+      return;
+    }
+    try {
+      const updated = await orchestrator.reviseContent(req.params.id, feedback);
+      res.json(updated);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Revision failed' });
+    }
+  });
+
+  app.post('/api/content/:id/publish', async (req, res) => {
+    try {
+      const updated = await orchestrator.publishContentNow(req.params.id);
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Publish failed' });
+    }
+  });
+
+  app.post('/api/content/:id/reject', (req, res) => {
+    try {
+      const updated = orchestrator.rejectContent(req.params.id);
+      res.json(updated);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Not found' });
+    }
+  });
+
+  // Interactions & Auto-Reply
+  app.get('/api/interactions', (_req, res) => {
+    res.json(repo.listInteractions());
+  });
+
+  app.post('/api/interactions/simulate', async (req, res) => {
+    const contentId =
+      typeof req.body?.contentId === 'string' ? req.body.contentId : undefined;
+    const created = await orchestrator.simulateIncomingEngagementForPost(contentId);
+    res.status(201).json({ interactions: created });
+  });
+
+  app.post('/api/interactions/:id/reply', async (req, res) => {
+    try {
+      const replyText =
+        typeof req.body?.replyText === 'string' ? req.body.replyText : undefined;
+      const updated = await orchestrator.replyToInteraction(req.params.id, replyText);
+      res.json(updated);
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Reply failed' });
+    }
+  });
+
+  // Analytics
+  app.get('/api/analytics', (_req, res) => {
+    res.json(repo.getAnalyticsSummary());
+  });
+
+  app.post('/api/analytics/insight', async (_req, res) => {
+    const insight = await orchestrator.generateAnalyticsInsight();
+    res.json(insight);
+  });
+
+  // Platform Connections
+  app.put('/api/connections/:platform', (req, res) => {
+    const parsedPlatform = PlatformEnum.safeParse(req.params.platform);
+    if (!parsedPlatform.success) {
+      res.status(400).json({ error: 'Invalid platform' });
+      return;
+    }
+    const schema = z.object({
+      enabled: z.boolean().optional(),
+      mode: z.enum(['simulation', 'live']).optional(),
+      handle: z.string().min(1).max(60).optional(),
+      accessToken: z.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    const updated = repo.updateConnection(parsedPlatform.data, parsed.data);
+    repo.addLog(
+      null,
+      null,
+      'info',
+      'connection_updated',
+      `Adapter ${updated.displayName} diatur ke mode ${updated.mode.toUpperCase()}.`,
+    );
+    orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+    res.json(updated);
+  });
+
+  // AI & Simulation Settings
+  app.put('/api/settings/ai', (req, res) => {
+    const schema = z.object({
+      geminiApiKey: z.string().optional(),
+      model: z.string().min(2).max(80).optional(),
+      forceDemoMode: z.boolean().optional(),
+      simulationSpeed: z.number().int().min(1).max(4).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    if (parsed.data.geminiApiKey !== undefined) {
+      repo.setSetting('gemini_api_key', parsed.data.geminiApiKey.trim());
+      ai.setApiKey(parsed.data.geminiApiKey.trim(), parsed.data.model);
+    }
+    if (parsed.data.model !== undefined) {
+      repo.setSetting('gemini_model', parsed.data.model);
+      const currentKey = repo.getSetting('gemini_api_key') || process.env.GEMINI_API_KEY || '';
+      ai.setApiKey(currentKey, parsed.data.model);
+    }
+    if (parsed.data.forceDemoMode !== undefined) {
+      repo.setSetting('force_demo_mode', String(parsed.data.forceDemoMode));
+      ai.setForceDemoMode(parsed.data.forceDemoMode);
+    }
+    if (parsed.data.simulationSpeed !== undefined) {
+      repo.setSetting('simulation_speed', String(parsed.data.simulationSpeed));
+    }
+
+    const snapshot = orchestrator.getSnapshot();
+    orchestrator.emitEvent('state_sync', snapshot);
+    res.json(snapshot.ai);
+  });
+
+  // Serve built frontend in production
+  const distDir = path.resolve(process.cwd(), 'dist');
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  return { app, orchestrator, repo, ai };
+}

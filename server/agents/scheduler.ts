@@ -1,0 +1,47 @@
+import type { StudioOrchestrator } from './orchestrator.js';
+
+export class StudioScheduler {
+  private timer: NodeJS.Timeout | null = null;
+  private lastAutopilotRunAt = 0;
+
+  constructor(private readonly orchestrator: StudioOrchestrator) {}
+
+  start(intervalMs = 10_000): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      void this.tick();
+    }, intervalMs);
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  private async tick(): Promise<void> {
+    try {
+      // 1. Advance cozy Pixel Life world clock (15 in-game mins per tick)
+      const speed = Number(this.orchestrator.repo.getSetting('simulation_speed') ?? 1);
+      this.orchestrator.tickStudioClock(15 * Math.max(1, speed));
+
+      // 2. Publish due scheduled posts automatically via Raka
+      await this.orchestrator.publishDueScheduled();
+
+      // 3. Run Autopilot cycle if enabled and interval elapsed
+      const brand = this.orchestrator.repo.getBrand();
+      const intervalMs = Math.max(1, brand.autopilotIntervalMin) * 60_000;
+      if (
+        brand.autopilotEnabled &&
+        !this.orchestrator.isPipelineRunning() &&
+        Date.now() - this.lastAutopilotRunAt >= intervalMs
+      ) {
+        this.lastAutopilotRunAt = Date.now();
+        await this.orchestrator.runContentCycle();
+      }
+    } catch (err) {
+      console.error('[StudioScheduler] Tick error:', err);
+    }
+  }
+}

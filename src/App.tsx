@@ -1,0 +1,353 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  BarChart3,
+  Calendar,
+  CheckSquare,
+  Compass,
+  MessageSquare,
+  Settings,
+} from 'lucide-react';
+import type {
+  AgentState,
+  BrandProfile,
+  ContentItem,
+  InteractionItem,
+  PlatformId,
+  StudioEvent,
+  StudioStateSnapshot,
+} from '../shared/types';
+import { AgentRosterBar } from './components/AgentRosterBar';
+import { AnalyticsPanel } from './components/AnalyticsPanel';
+import { ApprovalQueuePanel } from './components/ApprovalQueuePanel';
+import { CalendarPanel } from './components/CalendarPanel';
+import { FeedAndInboxPanel } from './components/FeedAndInboxPanel';
+import { MissionControlPanel } from './components/MissionControlPanel';
+import { SettingsPanel } from './components/SettingsPanel';
+import { TopHud } from './components/TopHud';
+import { PixelStudioCanvas } from './game/PixelStudioCanvas';
+import { api } from './lib/api';
+
+type TabId = 'mission' | 'approval' | 'calendar' | 'feed' | 'analytics' | 'settings';
+
+export function App() {
+  const [state, setState] = useState<StudioStateSnapshot | null>(null);
+  const [activeTab, setActiveTab] = useState<TabId>('mission');
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>('agent-nara');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 3500);
+  }, []);
+
+  const refreshState = useCallback(async () => {
+    const snap = await api.getState();
+    setState(snap);
+  }, []);
+
+  useEffect(() => {
+    void refreshState();
+
+    const unsubscribe = api.subscribeEvents((evt: StudioEvent) => {
+      setState((prev) => {
+        if (evt.type === 'state_sync') {
+          return evt.payload as StudioStateSnapshot;
+        }
+        if (!prev) return prev;
+
+        if (evt.type === 'agent_update') {
+          const updated = evt.payload as AgentState;
+          return {
+            ...prev,
+            agents: prev.agents.map((a) => (a.id === updated.id ? updated : a)),
+          };
+        }
+        if (evt.type === 'content_update') {
+          const updated = evt.payload as ContentItem;
+          const exists = prev.contents.some((c) => c.id === updated.id);
+          return {
+            ...prev,
+            contents: exists
+              ? prev.contents.map((c) => (c.id === updated.id ? updated : c))
+              : [updated, ...prev.contents],
+          };
+        }
+        if (evt.type === 'interaction_update') {
+          const updated = evt.payload as InteractionItem;
+          const exists = prev.interactions.some((i) => i.id === updated.id);
+          return {
+            ...prev,
+            interactions: exists
+              ? prev.interactions.map((i) => (i.id === updated.id ? updated : i))
+              : [updated, ...prev.interactions],
+          };
+        }
+        if (evt.type === 'log_added') {
+          const log = evt.payload as StudioStateSnapshot['logs'][number];
+          return {
+            ...prev,
+            logs: [log, ...prev.logs].slice(0, 60),
+          };
+        }
+        if (evt.type === 'pipeline_status') {
+          const p = evt.payload as { running: boolean };
+          return { ...prev, pipelineRunning: p.running };
+        }
+        if (evt.type === 'clock_tick') {
+          const clock = evt.payload as { studioClockMinutes: number; dayNumber: number };
+          return {
+            ...prev,
+            ai: {
+              ...prev.ai,
+              studioClockMinutes: clock.studioClockMinutes,
+              dayNumber: clock.dayNumber,
+            },
+          };
+        }
+        return prev;
+      });
+    });
+
+    return () => unsubscribe();
+  }, [refreshState]);
+
+  const handleRunCycle = async (platforms?: PlatformId[], topicHint?: string) => {
+    try {
+      const res = await api.runPipeline({ platforms, topicHint });
+      showToast(`Tim agen selesai membuat ${res.count} paket konten & visual baru!`);
+      setActiveTab('approval');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menjalankan siklus agen.');
+    }
+  };
+
+  if (!state) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#EFE6D5] p-6">
+        <div className="pixel-panel px-6 py-5 text-center">
+          <div className="font-pixel text-sm font-bold text-[#2B2118]">
+            Memuat PixelLife Social Studio...
+          </div>
+          <p className="mt-1 text-xs text-[#685544]">Membangunkan 5 AI Agent di ruang studio</p>
+        </div>
+      </div>
+    );
+  }
+
+  const pendingCount = state.contents.filter((c) => c.status === 'pending_approval').length;
+  const scheduledCount = state.contents.filter((c) => c.status === 'scheduled').length;
+  const pendingInboxCount = state.interactions.filter((i) => i.status === 'pending').length;
+
+  const tabs: Array<{ id: TabId; label: string; icon: React.ReactNode; badge?: number }> = [
+    { id: 'mission', label: 'Mission Control', icon: <Compass className="h-4 w-4" /> },
+    {
+      id: 'approval',
+      label: 'Approval Queue',
+      icon: <CheckSquare className="h-4 w-4" />,
+      badge: pendingCount,
+    },
+    {
+      id: 'calendar',
+      label: 'Calendar',
+      icon: <Calendar className="h-4 w-4" />,
+      badge: scheduledCount,
+    },
+    {
+      id: 'feed',
+      label: 'Feed & Auto-Reply',
+      icon: <MessageSquare className="h-4 w-4" />,
+      badge: pendingInboxCount,
+    },
+    { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="h-4 w-4" /> },
+    { id: 'settings', label: 'Settings & Adapters', icon: <Settings className="h-4 w-4" /> },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#EFE6D5] pb-12">
+      <div className="mx-auto max-w-7xl space-y-4 px-3 py-4 sm:px-5">
+        {/* Top Pixel Life HUD */}
+        <TopHud
+          brand={state.brand}
+          ai={state.ai}
+          pipelineRunning={state.pipelineRunning}
+          onRunCycle={() => void handleRunCycle()}
+          onToggleAutopilot={async () => {
+            await api.updateBrand({ autopilotEnabled: !state.brand.autopilotEnabled });
+            showToast(
+              !state.brand.autopilotEnabled
+                ? 'Autopilot aktif! Agen akan memproduksi konten berkala.'
+                : 'Autopilot dimatikan.',
+            );
+          }}
+        />
+
+        {/* Interactive 2D Pixel Life Studio Canvas + Agent Roster */}
+        <section className="space-y-3" aria-label="Virtual Pixel Life Studio">
+          <PixelStudioCanvas
+            agents={state.agents}
+            selectedAgentId={selectedAgentId}
+            onSelectAgent={(id) => setSelectedAgentId(id)}
+            clockMinutes={state.ai.studioClockMinutes}
+            pipelineRunning={state.pipelineRunning}
+          />
+
+          <AgentRosterBar
+            agents={state.agents}
+            selectedAgentId={selectedAgentId}
+            onSelectAgent={(id) => setSelectedAgentId(id)}
+            onCoffeeBreak={async (id) => {
+              const updated = await api.sendAgentCoffeeBreak(id);
+              showToast(`${updated.name} sedang menikmati kopi! Energi sekarang ${updated.energy}%.`);
+            }}
+          />
+        </section>
+
+        {/* Navigation Tabs */}
+        <nav className="flex flex-wrap gap-2" aria-label="Command Center Tabs">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`tab-${tab.id}`}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`pixel-btn ${active ? 'pixel-btn-primary' : 'pixel-btn-neutral'}`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && tab.badge > 0 && (
+                  <span
+                    className={`ml-0.5 rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      active
+                        ? 'bg-[#2B2118] text-[#FFFDF7]'
+                        : 'bg-[#D96B27] text-[#FFFDF7]'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Active Workspace Tab */}
+        <main>
+          {activeTab === 'mission' && (
+            <MissionControlPanel
+              brand={state.brand}
+              logs={state.logs}
+              pipelineRunning={state.pipelineRunning}
+              onSaveBrand={async (patch: Partial<BrandProfile>) => {
+                await api.updateBrand(patch);
+                showToast('Profil brand berhasil diperbarui.');
+              }}
+              onRunCustomCycle={async (platforms, topicHint) => {
+                await handleRunCycle(platforms, topicHint || undefined);
+              }}
+            />
+          )}
+
+          {activeTab === 'approval' && (
+            <ApprovalQueuePanel
+              brand={state.brand}
+              contents={state.contents}
+              onApprove={async (id, scheduledAt) => {
+                await api.approveContent(id, scheduledAt);
+                showToast('Konten disetujui & masuk kalender tayang!');
+              }}
+              onPublishNow={async (id) => {
+                await api.publishContent(id);
+                showToast('Konten berhasil dipublikasikan! Mila mulai memantau komentar.');
+              }}
+              onRevise={async (id, feedback) => {
+                await api.reviseContent(id, feedback);
+                showToast('Bima & Sora selesai merevisi konten sesuai catatan Anda.');
+              }}
+              onReject={async (id) => {
+                await api.rejectContent(id);
+                showToast('Draft konten ditolak.');
+              }}
+              onUpdateCaption={async (id, caption) => {
+                await api.updateContent(id, { caption });
+                showToast('Perubahan caption tersimpan.');
+              }}
+            />
+          )}
+
+          {activeTab === 'calendar' && (
+            <CalendarPanel
+              contents={state.contents}
+              onPublishNow={async (id) => {
+                await api.publishContent(id);
+                showToast('Konten terjadwal langsung dipublikasikan!');
+              }}
+              onReschedule={async (id, scheduledAt) => {
+                await api.updateContent(id, { scheduledAt });
+                showToast('Jadwal publikasi diperbarui.');
+              }}
+            />
+          )}
+
+          {activeTab === 'feed' && (
+            <FeedAndInboxPanel
+              brand={state.brand}
+              contents={state.contents}
+              interactions={state.interactions}
+              onSimulateComments={async (contentId) => {
+                const res = await api.simulateInteractions(contentId);
+                showToast(
+                  `${res.interactions.length} interaksi audiens baru diterima & diproses oleh Mila!`,
+                );
+              }}
+              onReply={async (id, customText) => {
+                await api.replyInteraction(id, customText);
+                showToast('Balasan komentar berhasil dikirim!');
+              }}
+            />
+          )}
+
+          {activeTab === 'analytics' && (
+            <AnalyticsPanel
+              analytics={state.analytics}
+              onGenerateInsight={async () => {
+                await api.generateAnalyticsInsight();
+                showToast('Mila selesai menyusun laporan insight terbaru!');
+              }}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsPanel
+              ai={state.ai}
+              connections={state.connections}
+              onSaveAISettings={async (patch) => {
+                await api.updateAISettings(patch);
+                showToast('Pengaturan Gemini AI & simulasi disimpan.');
+              }}
+              onUpdateConnection={async (platform, patch) => {
+                await api.updateConnection(platform, patch);
+                showToast(`Adapter ${platform.toUpperCase()} diperbarui.`);
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Floating Pixel Toast */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed right-4 bottom-4 z-50 rounded border-2 border-[#2B2118] bg-[#2B2118] px-4 py-2.5 text-xs font-bold text-[#FFFDF7] shadow-[3px_3px_0px_#D96B27]"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
