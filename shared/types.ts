@@ -118,6 +118,55 @@ export interface ScriptScene {
   voiceover: string;
 }
 
+export interface MediaAsset {
+  id: string;
+  filename: string;
+  url: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSec: number;
+  width: number;
+  height: number;
+  aspectRatio: string;
+  hasAudio: boolean;
+  sourceType: 'upload' | 'generated' | 'transformed';
+  parentAssetId: string | null;
+  thumbnailUrl: string | null;
+  createdAt: string;
+}
+
+export interface VideoTransformOptions {
+  targetAspect: 'keep' | '9:16_blur' | '9:16_crop' | '1:1' | '16:9';
+  trimStartSec?: number;
+  trimDurationSec?: number;
+  subtitleText?: string;
+  watermarkText?: string;
+}
+
+export type PublishJobStatus =
+  | 'queued'
+  | 'uploading'
+  | 'processing'
+  | 'published'
+  | 'failed';
+
+export interface PublishJob {
+  id: string;
+  contentId: string;
+  mediaAssetId: string | null;
+  platform: PlatformId;
+  mode: PublishMode;
+  status: PublishJobStatus;
+  progressPct: number;
+  externalPostId: string | null;
+  permalink: string | null;
+  errorMessage: string | null;
+  retryCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ContentItem {
   id: string;
   brandId: string;
@@ -133,6 +182,7 @@ export interface ContentItem {
   hashtags: string[];
   visualSpec: VisualSpec;
   visualSvg: string;
+  mediaAssetId?: string | null;
   status: ContentStatus;
   revisionNotes: string | null;
   scheduledAt: string | null;
@@ -150,9 +200,13 @@ export interface PlatformConnection {
   enabled: boolean;
   mode: PublishMode;
   handle: string;
+  accountId: string;
+  publishTarget: 'direct' | 'inbox';
   hasCredentials: boolean;
+  oauthSupported: boolean;
   apiGuide: string;
   maxChars: number;
+  maxVideoSec: number;
   aspectRatio: '1:1' | '16:9' | '9:16';
   lastSyncedAt: string | null;
 }
@@ -230,6 +284,8 @@ export interface AISettingsStatus {
   studioClockMinutes: number; // 0..1439 in-game minutes
   dayNumber: number;
   simulationSpeed: number;
+  ffmpegAvailable: boolean;
+  publicBaseUrl: string;
 }
 
 export interface StudioStateSnapshot {
@@ -240,6 +296,8 @@ export interface StudioStateSnapshot {
   interactions: InteractionItem[];
   analytics: AnalyticsSummary;
   logs: ActivityLog[];
+  mediaAssets: MediaAsset[];
+  publishJobs: PublishJob[];
   ai: AISettingsStatus;
   pipelineRunning: boolean;
 }
@@ -250,6 +308,8 @@ export interface StudioEvent {
     | 'agent_update'
     | 'content_update'
     | 'interaction_update'
+    | 'media_update'
+    | 'job_update'
     | 'log_added'
     | 'pipeline_status'
     | 'clock_tick';
@@ -263,9 +323,12 @@ export const PLATFORM_META: Record<
     displayName: string;
     shortName: string;
     maxChars: number;
+    maxVideoSec: number;
     aspectRatio: '1:1' | '16:9' | '9:16';
     defaultFormat: ContentFormat;
     accentColor: string;
+    oauthSupported: boolean;
+    accountIdLabel: string;
     apiGuide: string;
   }
 > = {
@@ -273,64 +336,85 @@ export const PLATFORM_META: Record<
     displayName: 'X (Twitter)',
     shortName: 'X',
     maxChars: 280,
+    maxVideoSec: 140,
     aspectRatio: '16:9',
     defaultFormat: 'thread',
     accentColor: '#1D1D1F',
-    apiGuide: 'X API v2 (OAuth 2.0 User Context / Bearer Token via X_BEARER_TOKEN)',
+    oauthSupported: false,
+    accountIdLabel: 'X User ID (opsional)',
+    apiGuide: 'X API v2 + Chunked Media Upload (OAuth 2.0 User Token / X_BEARER_TOKEN)',
   },
   instagram: {
     displayName: 'Instagram',
     shortName: 'IG',
     maxChars: 2200,
+    maxVideoSec: 90,
     aspectRatio: '1:1',
     defaultFormat: 'carousel',
     accentColor: '#C84B31',
-    apiGuide: 'Meta Instagram Graph API (Business Account + META_ACCESS_TOKEN)',
+    oauthSupported: false,
+    accountIdLabel: 'IG Business Account ID',
+    apiGuide: 'Meta Instagram Graph API v21 (Reels butuh PUBLIC_BASE_URL HTTPS + IG User ID + META_ACCESS_TOKEN)',
   },
   threads: {
     displayName: 'Threads',
     shortName: 'Threads',
     maxChars: 500,
+    maxVideoSec: 300,
     aspectRatio: '1:1',
     defaultFormat: 'post',
     accentColor: '#2B2118',
+    oauthSupported: false,
+    accountIdLabel: 'Threads User ID',
     apiGuide: 'Meta Threads Publishing API (threads_content_publish + META_ACCESS_TOKEN)',
   },
   tiktok: {
     displayName: 'TikTok',
     shortName: 'TikTok',
     maxChars: 2200,
+    maxVideoSec: 600,
     aspectRatio: '9:16',
     defaultFormat: 'short_video',
     accentColor: '#0F766E',
-    apiGuide: 'TikTok Content Posting API v2 (video.publish scope + TIKTOK_ACCESS_TOKEN)',
+    oauthSupported: true,
+    accountIdLabel: 'TikTok Open ID (opsional)',
+    apiGuide: 'TikTok Content Posting API v2 (video.upload / video.publish + TIKTOK_ACCESS_TOKEN)',
   },
   youtube_shorts: {
     displayName: 'YouTube Shorts',
     shortName: 'Shorts',
     maxChars: 1000,
+    maxVideoSec: 60,
     aspectRatio: '9:16',
     defaultFormat: 'short_video',
     accentColor: '#B91C1C',
-    apiGuide: 'YouTube Data API v3 (youtube.upload OAuth + YOUTUBE_ACCESS_TOKEN)',
+    oauthSupported: true,
+    accountIdLabel: 'YouTube Channel ID (opsional)',
+    apiGuide: 'YouTube Data API v3 Resumable Upload (youtube.upload OAuth + YOUTUBE_ACCESS_TOKEN)',
   },
   linkedin: {
     displayName: 'LinkedIn',
     shortName: 'LinkedIn',
     maxChars: 3000,
+    maxVideoSec: 600,
     aspectRatio: '1:1',
     defaultFormat: 'post',
     accentColor: '#1E5F8A',
-    apiGuide: 'LinkedIn Posts API (w_member_social / w_organization_social + LINKEDIN_ACCESS_TOKEN)',
+    oauthSupported: false,
+    accountIdLabel: 'Author URN (urn:li:person:...)',
+    apiGuide: 'LinkedIn Videos & Posts API (w_member_social + Author URN + LINKEDIN_ACCESS_TOKEN)',
   },
   facebook: {
     displayName: 'Facebook',
     shortName: 'FB',
     maxChars: 4000,
+    maxVideoSec: 90,
     aspectRatio: '1:1',
     defaultFormat: 'post',
     accentColor: '#2E5EAA',
-    apiGuide: 'Meta Graph API Pages (pages_manage_posts + META_ACCESS_TOKEN)',
+    oauthSupported: false,
+    accountIdLabel: 'Facebook Page ID',
+    apiGuide: 'Meta Graph API Facebook Reels (pages_manage_posts + Page ID + META_ACCESS_TOKEN)',
   },
 };
 
@@ -342,4 +426,13 @@ export const ALL_PLATFORMS: PlatformId[] = [
   'youtube_shorts',
   'linkedin',
   'facebook',
+];
+
+export const VIDEO_PLATFORMS: PlatformId[] = [
+  'youtube_shorts',
+  'tiktok',
+  'instagram',
+  'facebook',
+  'x',
+  'linkedin',
 ];

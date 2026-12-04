@@ -142,7 +142,46 @@ function migrate(db: DatabaseSync): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS media_assets (
+      id TEXT PRIMARY KEY,
+      filename TEXT NOT NULL,
+      original_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      duration_sec REAL NOT NULL DEFAULT 0,
+      width INTEGER NOT NULL DEFAULT 0,
+      height INTEGER NOT NULL DEFAULT 0,
+      aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+      has_audio INTEGER NOT NULL DEFAULT 1,
+      source_type TEXT NOT NULL DEFAULT 'upload',
+      parent_asset_id TEXT,
+      thumbnail_filename TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS publish_jobs (
+      id TEXT PRIMARY KEY,
+      content_id TEXT NOT NULL,
+      media_asset_id TEXT,
+      platform TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'simulation',
+      status TEXT NOT NULL DEFAULT 'queued',
+      progress_pct INTEGER NOT NULL DEFAULT 0,
+      external_post_id TEXT,
+      permalink TEXT,
+      error_message TEXT,
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
+
+  // Safe migration for existing databases lacking media_asset_id on content_items
+  const cols = db.prepare('PRAGMA table_info(content_items)').all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'media_asset_id')) {
+    db.exec('ALTER TABLE content_items ADD COLUMN media_asset_id TEXT;');
+  }
 }
 
 function seedDefaults(db: DatabaseSync): void {

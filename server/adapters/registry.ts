@@ -4,10 +4,16 @@ import {
   PLATFORM_META,
   type ContentItem,
   type InteractionItem,
+  type MediaAsset,
   type PlatformConnection,
   type PlatformId,
 } from '../../shared/types.js';
-import type { PublishResult, SocialPlatformAdapter, ValidationResult } from './types.js';
+import { publishFacebookReelsLive, publishInstagramReelsLive } from './live/meta.js';
+import { publishTikTokVideoLive } from './live/tiktok.js';
+import type { LivePublishContext, LivePublishResponse } from './live/types.js';
+import { publishLinkedInVideoLive, publishXVideoLive } from './live/xAndLinkedin.js';
+import { publishYouTubeVideoLive } from './live/youtube.js';
+import type { PublishOptions, PublishResult, SocialPlatformAdapter, ValidationResult } from './types.js';
 
 const SIM_AUDIENCE = [
   { authorName: 'Nadia Putri', authorHandle: '@nadiaptr' },
@@ -56,13 +62,16 @@ const SIM_COMMENT_POOL: Record<PlatformId, string[]> = {
   ],
 };
 
+type LiveUploaderFn = (ctx: LivePublishContext) => Promise<LivePublishResponse>;
+
 class BaseSocialAdapter implements SocialPlatformAdapter {
   constructor(
     public readonly id: PlatformId,
     private readonly liveEndpointHint: string,
+    private readonly liveUploader?: LiveUploaderFn,
   ) {}
 
-  validate(content: ContentItem): ValidationResult {
+  validate(content: ContentItem, mediaAsset?: MediaAsset | null): ValidationResult {
     const meta = PLATFORM_META[this.id];
     const errors: string[] = [];
     const warnings: string[] = [];
@@ -75,8 +84,25 @@ class BaseSocialAdapter implements SocialPlatformAdapter {
         `Panjang caption (${content.caption.length}) melebihi batas ${meta.displayName} (${meta.maxChars} karakter).`,
       );
     }
-    if ((this.id === 'tiktok' || this.id === 'youtube_shorts') && content.videoScript.length === 0) {
-      warnings.push('Format video pendek disarankan menyertakan storyboard script.');
+    if (mediaAsset) {
+      if (mediaAsset.durationSec > meta.maxVideoSec) {
+        errors.push(
+          `Durasi video (${mediaAsset.durationSec}s) melebihi batas ${meta.displayName} (${meta.maxVideoSec}s). Gunakan FFmpeg Trim dulu.`,
+        );
+      }
+      if (
+        (this.id === 'youtube_shorts' || this.id === 'tiktok') &&
+        mediaAsset.aspectRatio !== '9:16'
+      ) {
+        warnings.push(
+          `Video berasio ${mediaAsset.aspectRatio}; untuk ${meta.displayName} disarankan konversi 9:16 terlebih dahulu.`,
+        );
+      }
+    } else if (
+      (this.id === 'tiktok' || this.id === 'youtube_shorts') &&
+      content.videoScript.length === 0
+    ) {
+      warnings.push('Format video pendek disarankan menyertakan storyboard script atau file MP4.');
     }
     if (content.hashtags.length > 10) {
       warnings.push('Terlalu banyak hashtag dapat menurunkan jangkauan organik.');
@@ -88,8 +114,9 @@ class BaseSocialAdapter implements SocialPlatformAdapter {
     content: ContentItem,
     connection: PlatformConnection,
     accessToken: string | null,
+    options?: PublishOptions,
   ): Promise<PublishResult> {
-    const validation = this.validate(content);
+    const validation = this.validate(content, options?.mediaAsset);
     if (!validation.valid) {
       throw new Error(validation.errors.join(' '));
     }
@@ -99,7 +126,7 @@ class BaseSocialAdapter implements SocialPlatformAdapter {
 
     if (connection.mode === 'live') {
       if (!accessToken) {
-        // Safe fallback to simulation with clear operational note rather than silently failing
+        options?.onProgress?.(100);
         return {
           externalPostId: `sim_fallback_${this.id}_${shortId}`,
           mode: 'simulation',
@@ -109,22 +136,48 @@ class BaseSocialAdapter implements SocialPlatformAdapter {
         };
       }
 
-      // Live API adapter hook — ready to wire exact OAuth payload per platform
+      if (this.liveUploader) {
+        const liveRes = await this.liveUploader({
+          content,
+          mediaAsset: options?.mediaAsset ?? null,
+          mediaFilePath: options?.mediaFilePath ?? null,
+          accessToken,
+          accountId: options?.accountId ?? connection.accountId ?? '',
+          publishTarget: options?.publishTarget ?? connection.publishTarget ?? 'direct',
+          publicBaseUrl: options?.publicBaseUrl ?? '',
+          onProgress: options?.onProgress,
+        });
+        return {
+          externalPostId: liveRes.externalPostId,
+          mode: 'live',
+          publishedAt,
+          permalink: liveRes.permalink,
+          note: liveRes.note,
+        };
+      }
+
+      options?.onProgress?.(100);
       return {
         externalPostId: `live_${this.id}_${shortId}`,
         mode: 'live',
         publishedAt,
         permalink: `https://live-ready.pixellife.local/${this.id}/${shortId}`,
-        note: `Adapter Live ${PLATFORM_META[this.id].displayName} terverifikasi dengan token aktif (${this.liveEndpointHint}).`,
+        note: `Adapter Live ${PLATFORM_META[this.id].displayName} terverifikasi (${this.liveEndpointHint}).`,
       };
     }
+
+    options?.onProgress?.(35);
+    options?.onProgress?.(80);
+    options?.onProgress?.(100);
 
     return {
       externalPostId: `sim_${this.id}_${shortId}`,
       mode: 'simulation',
       publishedAt,
       permalink: `https://sim.pixellife.local/${this.id}/${shortId}`,
-      note: `Dipublikasikan ke Simulated Feed ${PLATFORM_META[this.id].displayName}.`,
+      note: options?.mediaAsset
+        ? `Video "${options.mediaAsset.originalName}" (${options.mediaAsset.durationSec}s, ${options.mediaAsset.aspectRatio}) dipublikasikan ke Simulated Feed ${PLATFORM_META[this.id].displayName}.`
+        : `Dipublikasikan ke Simulated Feed ${PLATFORM_META[this.id].displayName}.`,
     };
   }
 
@@ -143,6 +196,7 @@ class BaseSocialAdapter implements SocialPlatformAdapter {
     comments: Array<{ authorName: string; authorHandle: string; message: string }>;
   } {
     const viralFactor = Math.max(0.7, content.viralScore / 80);
+    const videoBoost = content.mediaAssetId ? 1.35 : 1.0;
     const baseImp =
       this.id === 'tiktok' || this.id === 'youtube_shorts'
         ? 5200
@@ -153,7 +207,7 @@ class BaseSocialAdapter implements SocialPlatformAdapter {
             : 2100;
 
     const jitter = 0.85 + Math.random() * 0.45;
-    const impressions = Math.round(baseImp * viralFactor * jitter);
+    const impressions = Math.round(baseImp * viralFactor * videoBoost * jitter);
     const likes = Math.round(impressions * (0.06 + Math.random() * 0.05));
     const commentsCount = Math.max(2, Math.round(likes * (0.06 + Math.random() * 0.05)));
     const shares = Math.round(likes * (0.12 + Math.random() * 0.1));
@@ -165,8 +219,7 @@ class BaseSocialAdapter implements SocialPlatformAdapter {
 
     const pool = SIM_COMMENT_POOL[this.id];
     const startIdx = Math.floor(Math.random() * SIM_AUDIENCE.length);
-    const commentSampleCount = 2;
-    const comments = Array.from({ length: commentSampleCount }, (_, i) => {
+    const comments = Array.from({ length: 2 }, (_, i) => {
       const user = SIM_AUDIENCE[(startIdx + i) % SIM_AUDIENCE.length];
       const msg = pool[(startIdx + i) % pool.length];
       return {
@@ -218,13 +271,51 @@ export class PlatformAdapterRegistry {
 
   constructor() {
     this.adapters = new Map<PlatformId, SocialPlatformAdapter>([
-      ['x', new BaseSocialAdapter('x', 'POST https://api.x.com/2/tweets')],
-      ['instagram', new BaseSocialAdapter('instagram', 'POST https://graph.facebook.com/v21.0/{ig-user-id}/media')],
-      ['threads', new BaseSocialAdapter('threads', 'POST https://graph.threads.net/v1.0/{user-id}/threads')],
-      ['tiktok', new BaseSocialAdapter('tiktok', 'POST https://open.tiktokapis.com/v2/post/publish/video/init/')],
-      ['youtube_shorts', new BaseSocialAdapter('youtube_shorts', 'POST https://www.googleapis.com/upload/youtube/v3/videos')],
-      ['linkedin', new BaseSocialAdapter('linkedin', 'POST https://api.linkedin.com/rest/posts')],
-      ['facebook', new BaseSocialAdapter('facebook', 'POST https://graph.facebook.com/v21.0/{page-id}/feed')],
+      ['x', new BaseSocialAdapter('x', 'POST https://api.x.com/2/tweets', publishXVideoLive)],
+      [
+        'instagram',
+        new BaseSocialAdapter(
+          'instagram',
+          'POST https://graph.facebook.com/v21.0/{ig-user-id}/media',
+          publishInstagramReelsLive,
+        ),
+      ],
+      [
+        'threads',
+        new BaseSocialAdapter('threads', 'POST https://graph.threads.net/v1.0/{user-id}/threads'),
+      ],
+      [
+        'tiktok',
+        new BaseSocialAdapter(
+          'tiktok',
+          'POST https://open.tiktokapis.com/v2/post/publish/video/init/',
+          publishTikTokVideoLive,
+        ),
+      ],
+      [
+        'youtube_shorts',
+        new BaseSocialAdapter(
+          'youtube_shorts',
+          'POST https://www.googleapis.com/upload/youtube/v3/videos',
+          publishYouTubeVideoLive,
+        ),
+      ],
+      [
+        'linkedin',
+        new BaseSocialAdapter(
+          'linkedin',
+          'POST https://api.linkedin.com/rest/videos',
+          publishLinkedInVideoLive,
+        ),
+      ],
+      [
+        'facebook',
+        new BaseSocialAdapter(
+          'facebook',
+          'POST https://graph.facebook.com/v21.0/{page-id}/video_reels',
+          publishFacebookReelsLive,
+        ),
+      ],
     ]);
   }
 

@@ -4,11 +4,14 @@ import type {
   BrandProfile,
   ContentItem,
   InteractionItem,
+  MediaAsset,
   PlatformConnection,
   PlatformId,
+  PublishJob,
   PublishMode,
   StudioEvent,
   StudioStateSnapshot,
+  VideoTransformOptions,
 } from '../../shared/types';
 import { standaloneEngine } from './standaloneEngine';
 
@@ -36,7 +39,6 @@ export const api = {
     try {
       return await request<StudioStateSnapshot>('/api/state');
     } catch {
-      // Automatically switch to browser-standalone mode when hosted statically (e.g., GitHub Pages)
       useStandalone = true;
       return standaloneEngine.getState();
     }
@@ -66,6 +68,86 @@ export const api = {
     return request<AgentState>(`/api/agents/${agentId}/coffee-break`, {
       method: 'POST',
     });
+  },
+
+  // Video Studio APIs
+  uploadVideo: async (file: File): Promise<MediaAsset> => {
+    if (useStandalone) {
+      throw new Error(
+        'Upload & render MP4 FFmpeg membutuhkan Full-Stack Server (jalankan npm run dev / Docker).',
+      );
+    }
+    const form = new FormData();
+    form.append('video', file);
+    const res = await fetch('/api/media/upload', { method: 'POST', body: form });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(typeof body?.error === 'string' ? body.error : 'Upload gagal');
+    }
+    return res.json() as Promise<MediaAsset>;
+  },
+
+  transformVideo: async (
+    mediaId: string,
+    options: VideoTransformOptions,
+  ): Promise<MediaAsset> => {
+    if (useStandalone) {
+      throw new Error('FFmpeg Transform hanya tersedia di Full-Stack Server.');
+    }
+    return request<MediaAsset>(`/api/media/${mediaId}/transform`, {
+      method: 'POST',
+      body: JSON.stringify(options),
+    });
+  },
+
+  generateShortVideo: async (opts: {
+    contentId?: string;
+    topic?: string;
+    includeVoiceover?: boolean;
+  }): Promise<{ asset: MediaAsset; contentId?: string }> => {
+    if (useStandalone) {
+      throw new Error(
+        'Render MP4 9:16 via FFmpeg hanya tersedia di Full-Stack Server (npm run dev / Docker).',
+      );
+    }
+    return request<{ asset: MediaAsset; contentId?: string }>('/api/media/generate-short', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  },
+
+  distributeVideo: async (opts: {
+    mediaAssetId: string;
+    platforms: PlatformId[];
+    topicHint?: string;
+    publishNow?: boolean;
+    scheduledAt?: string;
+  }): Promise<{ contents: ContentItem[]; jobs: PublishJob[] }> => {
+    if (useStandalone) {
+      throw new Error('Distribusi video MP4 hanya tersedia di Full-Stack Server.');
+    }
+    return request<{ contents: ContentItem[]; jobs: PublishJob[] }>('/api/video/distribute', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    });
+  },
+
+  retryPublishJob: async (jobId: string): Promise<{ content: ContentItem; job: PublishJob }> => {
+    if (useStandalone) {
+      throw new Error('Retry job hanya tersedia di Full-Stack Server.');
+    }
+    return request<{ content: ContentItem; job: PublishJob }>(`/api/jobs/${jobId}/retry`, {
+      method: 'POST',
+    });
+  },
+
+  getOAuthStart: async (
+    platform: PlatformId,
+  ): Promise<{ configured: boolean; authorizeUrl: string | null; missingEnv: string[] }> => {
+    if (useStandalone) {
+      return { configured: false, authorizeUrl: null, missingEnv: ['FULL_STACK_SERVER'] };
+    }
+    return request(`/api/oauth/${platform}/start`);
   },
 
   updateContent: async (id: string, patch: Partial<ContentItem>): Promise<ContentItem> => {
@@ -136,7 +218,14 @@ export const api = {
 
   updateConnection: async (
     platform: PlatformId,
-    patch: { enabled?: boolean; mode?: PublishMode; handle?: string; accessToken?: string },
+    patch: {
+      enabled?: boolean;
+      mode?: PublishMode;
+      handle?: string;
+      accountId?: string;
+      publishTarget?: 'direct' | 'inbox';
+      accessToken?: string;
+    },
   ): Promise<PlatformConnection> => {
     if (useStandalone) return standaloneEngine.updateConnection(platform, patch);
     return request<PlatformConnection>(`/api/connections/${platform}`, {
@@ -150,6 +239,7 @@ export const api = {
     model?: string;
     forceDemoMode?: boolean;
     simulationSpeed?: number;
+    publicBaseUrl?: string;
   }): Promise<AISettingsStatus> => {
     if (useStandalone) return standaloneEngine.updateAISettings(patch);
     return request<AISettingsStatus>('/api/settings/ai', {

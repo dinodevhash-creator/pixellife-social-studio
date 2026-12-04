@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckSquare,
   Compass,
+  Film,
   MessageSquare,
   Settings,
 } from 'lucide-react';
@@ -12,7 +13,9 @@ import type {
   BrandProfile,
   ContentItem,
   InteractionItem,
+  MediaAsset,
   PlatformId,
+  PublishJob,
   StudioEvent,
   StudioStateSnapshot,
 } from '../shared/types';
@@ -24,10 +27,11 @@ import { FeedAndInboxPanel } from './components/FeedAndInboxPanel';
 import { MissionControlPanel } from './components/MissionControlPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { TopHud } from './components/TopHud';
+import { VideoStudioPanel } from './components/VideoStudioPanel';
 import { PixelStudioCanvas } from './game/PixelStudioCanvas';
 import { api } from './lib/api';
 
-type TabId = 'mission' | 'approval' | 'calendar' | 'feed' | 'analytics' | 'settings';
+type TabId = 'mission' | 'video' | 'approval' | 'calendar' | 'feed' | 'analytics' | 'settings';
 
 export function App() {
   const [state, setState] = useState<StudioStateSnapshot | null>(null);
@@ -39,7 +43,7 @@ export function App() {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3500);
+    }, 4000);
   }, []);
 
   const refreshState = useCallback(async () => {
@@ -82,6 +86,26 @@ export function App() {
             interactions: exists
               ? prev.interactions.map((i) => (i.id === updated.id ? updated : i))
               : [updated, ...prev.interactions],
+          };
+        }
+        if (evt.type === 'media_update') {
+          const asset = evt.payload as MediaAsset;
+          const exists = prev.mediaAssets.some((m) => m.id === asset.id);
+          return {
+            ...prev,
+            mediaAssets: exists
+              ? prev.mediaAssets.map((m) => (m.id === asset.id ? asset : m))
+              : [asset, ...prev.mediaAssets],
+          };
+        }
+        if (evt.type === 'job_update') {
+          const job = evt.payload as PublishJob;
+          const exists = prev.publishJobs.some((j) => j.id === job.id);
+          return {
+            ...prev,
+            publishJobs: exists
+              ? prev.publishJobs.map((j) => (j.id === job.id ? job : j))
+              : [job, ...prev.publishJobs],
           };
         }
         if (evt.type === 'log_added') {
@@ -143,6 +167,12 @@ export function App() {
   const tabs: Array<{ id: TabId; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'mission', label: 'Mission Control', icon: <Compass className="h-4 w-4" /> },
     {
+      id: 'video',
+      label: 'Video Studio',
+      icon: <Film className="h-4 w-4" />,
+      badge: state.mediaAssets.length,
+    },
+    {
       id: 'approval',
       label: 'Approval Queue',
       icon: <CheckSquare className="h-4 w-4" />,
@@ -167,7 +197,6 @@ export function App() {
   return (
     <div className="min-h-screen bg-[#EFE6D5] pb-12">
       <div className="mx-auto max-w-7xl space-y-4 px-3 py-4 sm:px-5">
-        {/* Top Pixel Life HUD */}
         <TopHud
           brand={state.brand}
           ai={state.ai}
@@ -183,7 +212,6 @@ export function App() {
           }}
         />
 
-        {/* Interactive 2D Pixel Life Studio Canvas + Agent Roster */}
         <section className="space-y-3" aria-label="Virtual Pixel Life Studio">
           <PixelStudioCanvas
             agents={state.agents}
@@ -204,7 +232,6 @@ export function App() {
           />
         </section>
 
-        {/* Navigation Tabs */}
         <nav className="flex flex-wrap gap-2" aria-label="Command Center Tabs">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
@@ -234,7 +261,6 @@ export function App() {
           })}
         </nav>
 
-        {/* Active Workspace Tab */}
         <main>
           {activeTab === 'mission' && (
             <MissionControlPanel
@@ -248,6 +274,18 @@ export function App() {
               onRunCustomCycle={async (platforms, topicHint) => {
                 await handleRunCycle(platforms, topicHint || undefined);
               }}
+            />
+          )}
+
+          {activeTab === 'video' && (
+            <VideoStudioPanel
+              brand={state.brand}
+              ai={state.ai}
+              contents={state.contents}
+              connections={state.connections}
+              mediaAssets={state.mediaAssets}
+              publishJobs={state.publishJobs}
+              onNotify={showToast}
             />
           )}
 
@@ -326,7 +364,7 @@ export function App() {
               connections={state.connections}
               onSaveAISettings={async (patch) => {
                 await api.updateAISettings(patch);
-                showToast('Pengaturan Gemini AI & simulasi disimpan.');
+                showToast('Pengaturan AI, Video & Server disimpan.');
               }}
               onUpdateConnection={async (platform, patch) => {
                 await api.updateConnection(platform, patch);
@@ -337,7 +375,6 @@ export function App() {
         </main>
       </div>
 
-      {/* Floating Pixel Toast */}
       {toast && (
         <div
           role="status"

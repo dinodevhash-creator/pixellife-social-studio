@@ -1,26 +1,41 @@
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import {
   PLATFORM_META,
   type AgentState,
   type ContentItem,
   type InteractionItem,
+  type MediaAsset,
   type PlatformId,
+  type PublishJob,
   type StudioEvent,
   type StudioStateSnapshot,
+  type VideoTransformOptions,
   type VisualSpec,
 } from '../../shared/types.js';
 import { PlatformAdapterRegistry } from '../adapters/registry.js';
 import { AIService } from '../ai/provider.js';
 import { makeId, StudioRepository } from '../db/repository.js';
+import {
+  checkFfmpegAvailable,
+  extractThumbnail,
+  getMediaDir,
+  probeMedia,
+} from '../video/ffmpegUtils.js';
+import { generateShortVideoFromScript } from '../video/generator.js';
+import { transformVideoAsset } from '../video/processor.js';
 import { generatePixelCardSvg } from '../visuals/pixelCardGenerator.js';
 
 export interface OrchestratorOptions {
   stepDelayMs?: number;
+  mediaDir?: string;
 }
 
 export class StudioOrchestrator extends EventEmitter {
   private pipelineRunning = false;
+  private ffmpegAvailable = false;
   private readonly stepDelayMs: number;
+  public readonly mediaDir: string;
 
   constructor(
     public readonly repo: StudioRepository,
@@ -30,6 +45,15 @@ export class StudioOrchestrator extends EventEmitter {
   ) {
     super();
     this.stepDelayMs = opts?.stepDelayMs ?? 450;
+    this.mediaDir = getMediaDir(opts?.mediaDir);
+    void checkFfmpegAvailable().then((ok) => {
+      this.ffmpegAvailable = ok;
+    });
+  }
+
+  async ensureFfmpegStatus(): Promise<boolean> {
+    this.ffmpegAvailable = await checkFfmpegAvailable();
+    return this.ffmpegAvailable;
   }
 
   isPipelineRunning(): boolean {
@@ -50,6 +74,8 @@ export class StudioOrchestrator extends EventEmitter {
     const clockMinutes = Number(this.repo.getSetting('studio_clock_minutes') ?? 555);
     const dayNumber = Number(this.repo.getSetting('day_number') ?? 1);
     const simulationSpeed = Number(this.repo.getSetting('simulation_speed') ?? 1);
+    const publicBaseUrl =
+      this.repo.getSetting('public_base_url') ?? process.env.PUBLIC_BASE_URL ?? '';
 
     return {
       brand: this.repo.getBrand(),
@@ -59,11 +85,15 @@ export class StudioOrchestrator extends EventEmitter {
       interactions: this.repo.listInteractions(),
       analytics: this.repo.getAnalyticsSummary(),
       logs: this.repo.listLogs(60),
+      mediaAssets: this.repo.listMediaAssets(),
+      publishJobs: this.repo.listPublishJobs(60),
       ai: {
         ...aiStatus,
         studioClockMinutes: clockMinutes,
         dayNumber,
         simulationSpeed,
+        ffmpegAvailable: this.ffmpegAvailable,
+        publicBaseUrl,
       },
       pipelineRunning: this.pipelineRunning,
     };
@@ -128,6 +158,269 @@ export class StudioOrchestrator extends EventEmitter {
     return updated;
   }
 
+  async registerUploadedVideo(opts: {
+    filename: string;
+    originalName: string;
+    mimeType: string;
+  }): Promise<MediaAsset> {
+    const fullPath = path.join(this.mediaDir, opts.filename);
+    const id = makeId('vid');
+    const thumbFilename = `${id}-thumb.png`;
+    const thumbPath = path.join(this.mediaDir, thumbFilename);
+
+    const ffmpegOk = await this.ensureFfmpegStatus();
+    let probe = {
+      durationSec: 15,
+      width: 1080,
+      height: 1920,
+      aspectRatio: '9:16',
+      hasAudio: true,
+      sizeBytes: 0,
+    };
+    let hasThumb = false;
+
+    if (ffmpegOk) {
+      probe = await probeMedia(fullPath);
+      hasThumb = await extractThumbnail(fullPath, thumbPath);
+    }
+
+    const asset: MediaAsset = {
+      id,
+      filename: opts.filename,
+      url: `/api/media/${encodeURIComponent(opts.filename)}`,
+      originalName: opts.originalName,
+      mimeType: opts.mimeType || 'video/mp4',
+      sizeBytes: probe.sizeBytes,
+      durationSec: probe.durationSec,
+      width: probe.width,
+      height: probe.height,
+      aspectRatio: probe.aspectRatio,
+      hasAudio: probe.hasAudio,
+      sourceType: 'upload',
+      parentAssetId: null,
+      thumbnailUrl: hasThumb ? `/api/media/${encodeURIComponent(thumbFilename)}` : null,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.repo.createMediaAsset(asset, hasThumb ? thumbFilename : null);
+    const sora = this.moveAndWork(
+      'designer',
+      'design_easel',
+      'idle',
+      `Video "${asset.originalName}" (${asset.width}x${asset.height}, ${asset.durationSec}s) siap diolah & disebar.`,
+      'Video siap! 🎬',
+      { xp: +10, tasks: 1 },
+    );
+    this.logAndEmit(
+      sora,
+      'success',
+      'video_uploaded',
+      `Video "${asset.originalName}" diunggah (${asset.aspectRatio}, ${asset.durationSec}s).`,
+    );
+    this.emitEvent('media_update', asset);
+    return asset;
+  }
+
+  async transformVideo(mediaId: string, options: VideoTransformOptions): Promise<MediaAsset> {
+    const source = this.repo.getMediaAsset(mediaId);
+    if (!source) throw new Error(`Media asset tidak ditemukan: ${mediaId}`);
+
+    const sora = this.moveAndWork(
+      'designer',
+      'design_easel',
+      'working',
+      `Mengonversi video "${source.originalName}" ke ${options.targetAspect} via FFmpeg...`,
+      'Render FFmpeg... 🎞️',
+    );
+
+    const { asset, thumbnailFilename } = await transformVideoAsset(source, options, this.mediaDir);
+    this.repo.createMediaAsset(asset, thumbnailFilename);
+
+    this.moveAndWork(
+      'designer',
+      'design_easel',
+      'idle',
+      `Video hasil transformasi (${asset.width}x${asset.height}, ${asset.durationSec}s) selesai!`,
+      'Video siap! ✨',
+      { energy: -8, xp: +22, tasks: 1 },
+    );
+    this.logAndEmit(
+      sora,
+      'success',
+      'video_transformed',
+      `Sora merender ulang "${source.originalName}" -> ${asset.aspectRatio} (${asset.durationSec}s).`,
+    );
+    this.emitEvent('media_update', asset);
+    return asset;
+  }
+
+  async generateShortVideo(opts: {
+    contentId?: string;
+    topic?: string;
+    includeVoiceover?: boolean;
+  }): Promise<{ asset: MediaAsset; contentId?: string }> {
+    const brand = this.repo.getBrand();
+    let topic = opts.topic?.trim() || `${brand.contentPillars[0] || brand.niche}`;
+    let scenes = opts.contentId ? this.repo.getContent(opts.contentId)?.videoScript ?? [] : [];
+
+    if (opts.contentId) {
+      const linked = this.repo.getContent(opts.contentId);
+      if (linked) {
+        topic = linked.topic;
+        scenes = linked.videoScript;
+      }
+    }
+
+    if (scenes.length === 0) {
+      const { ideas } = await this.ai.generateTrendIdeas(brand, ['tiktok'], topic);
+      const { copy } = await this.ai.generatePlatformCopy(brand, ideas[0], 'tiktok');
+      topic = ideas[0].topic;
+      scenes = copy.videoScript;
+    }
+
+    const sora = this.moveAndWork(
+      'designer',
+      'design_easel',
+      'working',
+      `Merender video pendek 9:16 MP4 untuk "${topic}" (pixel-art + subtitle + audio)...`,
+      'Render MP4 9:16! 🎬',
+    );
+
+    const { asset, thumbnailFilename } = await generateShortVideoFromScript({
+      brand,
+      topic,
+      scenes,
+      includeVoiceover: opts.includeVoiceover,
+      mediaDir: this.mediaDir,
+    });
+    this.repo.createMediaAsset(asset, thumbnailFilename);
+
+    if (opts.contentId && this.repo.getContent(opts.contentId)) {
+      const updated = this.repo.updateContent(opts.contentId, { mediaAssetId: asset.id });
+      this.emitEvent('content_update', updated);
+    }
+
+    this.moveAndWork(
+      'designer',
+      'design_easel',
+      'idle',
+      `Video MP4 9:16 (${asset.durationSec}s) siap diputar & disebar!`,
+      'MP4 9:16 jadi! 🎉',
+      { energy: -10, mood: +6, xp: +30, tasks: 1 },
+    );
+    this.logAndEmit(
+      sora,
+      'success',
+      'short_video_generated',
+      `Sora merender video pendek MP4 9:16 "${asset.originalName}" (${asset.durationSec}s).`,
+    );
+    this.emitEvent('media_update', asset);
+    return { asset, contentId: opts.contentId };
+  }
+
+  async distributeVideoToPlatforms(opts: {
+    mediaAssetId: string;
+    platforms: PlatformId[];
+    topicHint?: string;
+    publishNow?: boolean;
+    scheduledAt?: string;
+  }): Promise<{ contents: ContentItem[]; jobs: PublishJob[] }> {
+    const media = this.repo.getMediaAsset(opts.mediaAssetId);
+    if (!media) throw new Error(`Media asset tidak ditemukan: ${opts.mediaAssetId}`);
+    if (opts.platforms.length === 0) throw new Error('Pilih minimal 1 platform target.');
+
+    const brand = this.repo.getBrand();
+    const topicBase = opts.topicHint?.trim() || media.originalName.replace(/\.[^.]+$/, '');
+    const contents: ContentItem[] = [];
+    const jobs: PublishJob[] = [];
+
+    const bima = this.moveAndWork(
+      'copywriter',
+      'writer_desk',
+      'working',
+      `Menulis judul, caption & hashtag video "${topicBase}" untuk ${opts.platforms.length} platform...`,
+      'Copy video siap! ✍️',
+    );
+
+    for (let i = 0; i < opts.platforms.length; i++) {
+      const platform = opts.platforms[i];
+      const meta = PLATFORM_META[platform];
+      const idea = {
+        topic: topicBase,
+        angle: `Video ${media.aspectRatio} berdurasi ${media.durationSec} detik untuk ${meta.displayName}`,
+        trendReason: `Konten video native di ${meta.displayName} mendapatkan distribusi organik tertinggi.`,
+        viralScore: 90,
+      };
+      const { copy } = await this.ai.generatePlatformCopy(brand, idea, platform);
+      const { visual } = await this.ai.generateVisualConcept(brand, topicBase, copy.hook, platform);
+      const visualSpec: VisualSpec = { ...visual, aspectRatio: meta.aspectRatio };
+      const visualSvg = generatePixelCardSvg(visualSpec, brand.name, platform);
+
+      const now = new Date().toISOString();
+      const scheduledAt =
+        !opts.publishNow
+          ? opts.scheduledAt ?? new Date(Date.now() + (i + 1) * 15 * 60_000).toISOString()
+          : null;
+
+      const content: ContentItem = {
+        id: makeId('cnt'),
+        brandId: brand.id,
+        platform,
+        format: 'short_video',
+        topic: topicBase,
+        trendReason: idea.trendReason,
+        viralScore: idea.viralScore,
+        hook: copy.hook,
+        caption: copy.caption,
+        threadPosts: copy.threadPosts,
+        videoScript: copy.videoScript,
+        hashtags: copy.hashtags,
+        visualSpec,
+        visualSvg,
+        mediaAssetId: media.id,
+        status: opts.publishNow ? 'scheduled' : 'scheduled',
+        revisionNotes: null,
+        scheduledAt,
+        publishedAt: null,
+        externalPostId: null,
+        publishMode: this.repo.getConnection(platform).mode,
+        createdBy: 'Bima, Sora & Raka (Video Studio)',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      this.repo.createContent(content);
+      this.emitEvent('content_update', content);
+
+      if (opts.publishNow) {
+        const { content: pubContent, job } = await this.publishContentWithJob(content.id);
+        contents.push(pubContent);
+        jobs.push(job);
+      } else {
+        contents.push(content);
+      }
+    }
+
+    this.moveAndWork(
+      'copywriter',
+      'writer_desk',
+      'idle',
+      `Copy video untuk ${opts.platforms.length} platform selesai!`,
+      null,
+      { energy: -8, xp: +20, tasks: 1 },
+    );
+    this.logAndEmit(
+      bima,
+      'success',
+      'video_distributed',
+      opts.publishNow
+        ? `Video "${media.originalName}" disebar ke ${opts.platforms.length} platform.`
+        : `Video "${media.originalName}" dijadwalkan untuk ${opts.platforms.length} platform.`,
+    );
+    this.emitEvent('state_sync', this.getSnapshot());
+    return { contents, jobs };
+  }
+
   async runContentCycle(opts?: {
     platforms?: PlatformId[];
     topicHint?: string;
@@ -188,7 +481,7 @@ export class StudioOrchestrator extends EventEmitter {
         const meta = PLATFORM_META[platform];
 
         // 2. BIMA — Copywriter
-        const bima = this.moveAndWork(
+        this.moveAndWork(
           'copywriter',
           'writer_desk',
           'working',
@@ -255,6 +548,7 @@ export class StudioOrchestrator extends EventEmitter {
           hashtags: copy.hashtags,
           visualSpec,
           visualSvg,
+          mediaAssetId: null,
           status: initialStatus,
           revisionNotes: null,
           scheduledAt: autoScheduleTime,
@@ -276,7 +570,6 @@ export class StudioOrchestrator extends EventEmitter {
           'content_created',
           `Draft + Visual ${meta.displayName} "${idea.topic}" siap (${brand.autoApprove ? 'Auto-Scheduled' : 'Menunggu Approval'}).`,
         );
-        void bima;
       }
 
       // 4. RAKA — Scheduler Review
@@ -298,7 +591,6 @@ export class StudioOrchestrator extends EventEmitter {
       );
       await this.pause();
 
-      // Return agents to home zone or coffee break if tired
       for (const agent of this.repo.listAgents()) {
         if (agent.energy < 35) {
           this.sendAgentToCoffeeBreak(agent.id);
@@ -449,46 +741,135 @@ export class StudioOrchestrator extends EventEmitter {
     return updated;
   }
 
-  async publishContentNow(contentId: string): Promise<ContentItem> {
+  async publishContentWithJob(
+    contentId: string,
+    existingJobId?: string,
+  ): Promise<{ content: ContentItem; job: PublishJob }> {
     const existing = this.repo.getContent(contentId);
     if (!existing) throw new Error(`Konten tidak ditemukan: ${contentId}`);
 
     const connection = this.repo.getConnection(existing.platform);
-    const token = this.repo.getConnectionToken(existing.platform);
+    const secrets = this.repo.getConnectionSecrets(existing.platform);
     const adapter = this.adapters.get(existing.platform);
+    const mediaAsset = existing.mediaAssetId
+      ? this.repo.getMediaAsset(existing.mediaAssetId) ?? null
+      : null;
+    const mediaFilePath = mediaAsset ? path.join(this.mediaDir, mediaAsset.filename) : null;
+    const publicBaseUrl =
+      this.repo.getSetting('public_base_url') ?? process.env.PUBLIC_BASE_URL ?? '';
+
+    const now = new Date().toISOString();
+    let job: PublishJob;
+    if (existingJobId && this.repo.getPublishJob(existingJobId)) {
+      const prev = this.repo.getPublishJob(existingJobId)!;
+      job = this.repo.updatePublishJob(existingJobId, {
+        status: 'uploading',
+        progressPct: 10,
+        errorMessage: null,
+        retryCount: prev.retryCount + 1,
+      });
+    } else {
+      job = this.repo.createPublishJob({
+        id: makeId('job'),
+        contentId: existing.id,
+        mediaAssetId: mediaAsset?.id ?? null,
+        platform: existing.platform,
+        mode: connection.mode,
+        status: 'uploading',
+        progressPct: 10,
+        externalPostId: null,
+        permalink: null,
+        errorMessage: null,
+        retryCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    this.emitEvent('job_update', job);
 
     const raka = this.moveAndWork(
       'scheduler',
       'broadcast_terminal',
       'working',
-      `Mengirim konten ke adapter ${connection.displayName} (${connection.mode})...`,
+      `Mengunggah konten ke ${connection.displayName} (${connection.mode})...`,
       `Publishing ${PLATFORM_META[existing.platform].shortName}! 🚀`,
     );
 
-    const result = await adapter.publish(existing, connection, token);
-    const updated = this.repo.updateContent(contentId, {
-      status: 'published',
-      publishedAt: result.publishedAt,
-      externalPostId: result.externalPostId,
-      publishMode: result.mode,
-    });
+    try {
+      const result = await adapter.publish(existing, connection, secrets.accessToken, {
+        mediaAsset,
+        mediaFilePath,
+        accountId: secrets.accountId,
+        publishTarget: secrets.publishTarget,
+        publicBaseUrl,
+        onProgress: (pct) => {
+          job = this.repo.updatePublishJob(job.id, {
+            status: pct >= 80 && pct < 100 ? 'processing' : 'uploading',
+            progressPct: pct,
+          });
+          this.emitEvent('job_update', job);
+        },
+      });
 
-    this.moveAndWork(
-      'scheduler',
-      'broadcast_terminal',
-      'idle',
-      result.note,
-      'Tayang! 🎉',
-      { energy: -7, mood: +6, xp: +25, tasks: 1 },
-    );
+      job = this.repo.updatePublishJob(job.id, {
+        status: 'published',
+        mode: result.mode,
+        progressPct: 100,
+        externalPostId: result.externalPostId,
+        permalink: result.permalink,
+        errorMessage: null,
+      });
+      this.emitEvent('job_update', job);
 
-    this.logAndEmit(raka, 'success', 'content_published', result.note);
-    this.emitEvent('content_update', updated);
+      const updated = this.repo.updateContent(contentId, {
+        status: 'published',
+        publishedAt: result.publishedAt,
+        externalPostId: result.externalPostId,
+        publishMode: result.mode,
+      });
 
-    // Trigger simulated initial engagement & comments for simulation visibility
-    await this.simulateIncomingEngagementForPost(updated.id);
-    this.emitEvent('state_sync', this.getSnapshot());
-    return updated;
+      this.moveAndWork(
+        'scheduler',
+        'broadcast_terminal',
+        'idle',
+        result.note,
+        'Tayang! 🎉',
+        { energy: -7, mood: +6, xp: +25, tasks: 1 },
+      );
+
+      this.logAndEmit(raka, 'success', 'content_published', result.note);
+      this.emitEvent('content_update', updated);
+
+      await this.simulateIncomingEngagementForPost(updated.id);
+      this.emitEvent('state_sync', this.getSnapshot());
+      return { content: updated, job };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      job = this.repo.updatePublishJob(job.id, {
+        status: 'failed',
+        errorMessage: msg,
+      });
+      this.emitEvent('job_update', job);
+      this.logAndEmit(
+        raka,
+        'error',
+        'publish_failed',
+        `Upload ke ${connection.displayName} gagal: ${msg}`,
+      );
+      this.moveAndWork('scheduler', 'broadcast_terminal', 'idle', `Gagal: ${msg}`, 'Cek error! ⚠️');
+      throw err;
+    }
+  }
+
+  async publishContentNow(contentId: string): Promise<ContentItem> {
+    const { content } = await this.publishContentWithJob(contentId);
+    return content;
+  }
+
+  async retryPublishJob(jobId: string): Promise<{ content: ContentItem; job: PublishJob }> {
+    const job = this.repo.getPublishJob(jobId);
+    if (!job) throw new Error(`Publish job tidak ditemukan: ${jobId}`);
+    return this.publishContentWithJob(job.contentId, job.id);
   }
 
   async publishDueScheduled(): Promise<ContentItem[]> {
@@ -682,7 +1063,6 @@ export class StudioOrchestrator extends EventEmitter {
     this.repo.setSetting('studio_clock_minutes', String(nextMin));
     this.repo.setSetting('day_number', String(dayNumber));
 
-    // Gently recover resting/idle agents' energy over studio time
     for (const agent of this.repo.listAgents()) {
       if (agent.status === 'resting' && agent.energy < 100) {
         const nextEnergy = Math.min(100, agent.energy + 12);

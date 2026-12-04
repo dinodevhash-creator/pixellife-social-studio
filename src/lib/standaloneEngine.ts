@@ -327,9 +327,13 @@ function createInitialData(): PersistedStandaloneData {
       enabled: true,
       mode: 'simulation',
       handle: brand.handle,
+      accountId: '',
+      publishTarget: 'direct',
       hasCredentials: false,
+      oauthSupported: meta.oauthSupported,
       apiGuide: meta.apiGuide,
       maxChars: meta.maxChars,
+      maxVideoSec: meta.maxVideoSec,
       aspectRatio: meta.aspectRatio,
       lastSyncedAt: now,
     };
@@ -421,6 +425,8 @@ function createInitialData(): PersistedStandaloneData {
       studioClockMinutes: 9 * 60 + 15,
       dayNumber: 1,
       simulationSpeed: 1,
+      ffmpegAvailable: false,
+      publicBaseUrl: '',
     },
     geminiApiKey: '',
   };
@@ -527,6 +533,8 @@ export class StandaloneStudioEngine {
       interactions: this.data.interactions,
       analytics: this.computeAnalytics(),
       logs: this.data.logs,
+      mediaAssets: [],
+      publishJobs: [],
       ai: this.data.ai,
       pipelineRunning: this.pipelineRunning,
     };
@@ -1084,7 +1092,14 @@ export class StandaloneStudioEngine {
 
   updateConnection(
     platform: PlatformId,
-    patch: { enabled?: boolean; mode?: PublishMode; handle?: string; accessToken?: string },
+    patch: {
+      enabled?: boolean;
+      mode?: PublishMode;
+      handle?: string;
+      accountId?: string;
+      publishTarget?: 'direct' | 'inbox';
+      accessToken?: string;
+    },
   ): PlatformConnection {
     const idx = this.data.connections.findIndex((c) => c.platform === platform);
     if (idx === -1) throw new Error('Connection not found');
@@ -1094,6 +1109,8 @@ export class StandaloneStudioEngine {
       enabled: patch.enabled ?? prev.enabled,
       mode: patch.mode ?? prev.mode,
       handle: patch.handle ?? prev.handle,
+      accountId: patch.accountId ?? prev.accountId,
+      publishTarget: patch.publishTarget ?? prev.publishTarget,
       hasCredentials:
         patch.accessToken !== undefined ? patch.accessToken.trim().length > 0 : prev.hasCredentials,
       lastSyncedAt: new Date().toISOString(),
@@ -1109,6 +1126,7 @@ export class StandaloneStudioEngine {
     model?: string;
     forceDemoMode?: boolean;
     simulationSpeed?: number;
+    publicBaseUrl?: string;
   }): AISettingsStatus {
     if (patch.geminiApiKey !== undefined) {
       this.data.geminiApiKey = patch.geminiApiKey.trim();
@@ -1122,6 +1140,7 @@ export class StandaloneStudioEngine {
       provider: geminiConfigured && !forceDemoMode ? 'gemini' : 'demo',
       model: patch.model ?? this.data.ai.model,
       simulationSpeed: patch.simulationSpeed ?? this.data.ai.simulationSpeed,
+      publicBaseUrl: patch.publicBaseUrl ?? this.data.ai.publicBaseUrl,
     };
     this.save();
     this.emit('state_sync', this.getState());

@@ -1,9 +1,23 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { createStudioApp } from '../server/app.js';
 
+const tmpMediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixellife-api-media-'));
+
+afterAll(() => {
+  fs.rmSync(tmpMediaDir, { recursive: true, force: true });
+});
+
 describe('Express REST API Endpoints', () => {
-  const { app } = createStudioApp({ dbPath: ':memory:', stepDelayMs: 0, apiKey: '' });
+  const { app } = createStudioApp({
+    dbPath: ':memory:',
+    mediaDir: tmpMediaDir,
+    stepDelayMs: 0,
+    apiKey: '',
+  });
 
   it('GET /api/health and GET /api/state return initial PixelLife studio snapshot', async () => {
     const health = await request(app).get('/api/health');
@@ -59,4 +73,33 @@ describe('Express REST API Endpoints', () => {
     expect(connRes.status).toBe(200);
     expect(connRes.body.handle).toBe('@tehhangat_id');
   });
+
+  it('generates a real 9:16 MP4 short and distributes it across multiple platforms with publish jobs', async () => {
+    const genRes = await request(app).post('/api/media/generate-short').send({
+      topic: 'Matcha Seduh Cepat',
+      includeVoiceover: false,
+    });
+    expect(genRes.status).toBe(201);
+    expect(genRes.body.asset.aspectRatio).toBe('9:16');
+    expect(genRes.body.asset.filename).toMatch(/\.mp4$/);
+
+    const mediaGet = await request(app).get(genRes.body.asset.url);
+    expect(mediaGet.status).toBe(200);
+    expect(mediaGet.headers['content-type']).toContain('video/mp4');
+
+    const distRes = await request(app).post('/api/video/distribute').send({
+      mediaAssetId: genRes.body.asset.id,
+      platforms: ['youtube_shorts', 'tiktok', 'instagram'],
+      topicHint: 'Matcha Seduh Cepat',
+      publishNow: true,
+    });
+    expect(distRes.status).toBe(201);
+    expect(distRes.body.contents).toHaveLength(3);
+    expect(distRes.body.jobs).toHaveLength(3);
+    expect(distRes.body.jobs.every((j: { status: string }) => j.status === 'published')).toBe(true);
+
+    const jobsRes = await request(app).get('/api/jobs');
+    expect(jobsRes.status).toBe(200);
+    expect(jobsRes.body.length).toBeGreaterThanOrEqual(3);
+  }, 60_000);
 });

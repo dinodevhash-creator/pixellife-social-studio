@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { Check, KeyRound, Plug, Save, Sliders } from 'lucide-react';
-import type {
-  AISettingsStatus,
-  PlatformConnection,
-  PlatformId,
-  PublishMode,
+import { Check, ExternalLink, Globe, KeyRound, Plug, Save, Sliders } from 'lucide-react';
+import {
+  PLATFORM_META,
+  type AISettingsStatus,
+  type PlatformConnection,
+  type PlatformId,
+  type PublishMode,
 } from '../../shared/types';
+import { api } from '../lib/api';
 
 interface Props {
   ai: AISettingsStatus;
@@ -15,10 +17,18 @@ interface Props {
     model?: string;
     forceDemoMode?: boolean;
     simulationSpeed?: number;
+    publicBaseUrl?: string;
   }) => Promise<void>;
   onUpdateConnection: (
     platform: PlatformId,
-    patch: { enabled?: boolean; mode?: PublishMode; handle?: string; accessToken?: string },
+    patch: {
+      enabled?: boolean;
+      mode?: PublishMode;
+      handle?: string;
+      accountId?: string;
+      publishTarget?: 'direct' | 'inbox';
+      accessToken?: string;
+    },
   ) => Promise<void>;
 }
 
@@ -32,11 +42,14 @@ export const SettingsPanel: React.FC<Props> = ({
   const [model, setModel] = useState(ai.model);
   const [forceDemoMode, setForceDemoMode] = useState(ai.forceDemoMode);
   const [simulationSpeed, setSimulationSpeed] = useState(ai.simulationSpeed);
+  const [publicBaseUrl, setPublicBaseUrl] = useState(ai.publicBaseUrl);
   const [savedAI, setSavedAI] = useState(false);
 
   const [tokenInputs, setTokenInputs] = useState<Record<string, string>>({});
   const [handleInputs, setHandleInputs] = useState<Record<string, string>>({});
+  const [accountIdInputs, setAccountIdInputs] = useState<Record<string, string>>({});
   const [savedPlatform, setSavedPlatform] = useState<string | null>(null);
+  const [oauthNotice, setOauthNotice] = useState<string | null>(null);
 
   const handleSaveAI = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,21 +58,34 @@ export const SettingsPanel: React.FC<Props> = ({
       model,
       forceDemoMode,
       simulationSpeed,
+      publicBaseUrl,
     });
     setGeminiApiKey('');
     setSavedAI(true);
     setTimeout(() => setSavedAI(false), 2000);
   };
 
+  const handleOAuthConnect = async (platform: PlatformId) => {
+    const info = await api.getOAuthStart(platform);
+    if (info.configured && info.authorizeUrl) {
+      window.open(info.authorizeUrl, '_blank', 'noopener,noreferrer');
+    } else {
+      setOauthNotice(
+        `OAuth ${PLATFORM_META[platform].displayName} membutuhkan env: ${info.missingEnv.join(', ')} di server .env (atau masukkan Access Token langsung di kolom token).`,
+      );
+      setTimeout(() => setOauthNotice(null), 6000);
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Gemini AI & Pixel Simulation Settings */}
+      {/* Gemini AI, FFmpeg Status & Public Base URL */}
       <form onSubmit={handleSaveAI} className="pixel-panel p-4 lg:col-span-5">
         <div className="flex items-center justify-between border-b-2 border-[#E5D7C0] pb-2.5">
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-[#D96B27]" />
             <h2 className="font-pixel text-sm font-bold text-[#2B2118]">
-              Gemini AI & Studio Engine
+              AI, Video & Server Engine
             </h2>
           </div>
           <button type="submit" className="pixel-btn pixel-btn-sage">
@@ -69,18 +95,19 @@ export const SettingsPanel: React.FC<Props> = ({
         </div>
 
         <div className="mt-3 space-y-3 text-xs">
-          <div className="rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] p-2.5">
-            <div className="font-bold text-[#2B2118]">
-              Status Aktif:{' '}
-              <span className={ai.provider === 'gemini' ? 'text-[#3B7A57]' : 'text-[#D96B27]'}>
-                {ai.provider === 'gemini' ? 'Gemini API Live' : 'Local Demo AI Engine'}
-              </span>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] p-2.5">
+              <div className="text-[11px] font-bold text-[#685544]">AI Provider</div>
+              <div className={ai.provider === 'gemini' ? 'font-bold text-[#3B7A57]' : 'font-bold text-[#D96B27]'}>
+                {ai.provider === 'gemini' ? 'Gemini Live' : 'Demo AI Engine'}
+              </div>
             </div>
-            <p className="mt-0.5 text-[11px] text-[#685544]">
-              {ai.geminiConfigured
-                ? 'GEMINI_API_KEY terdeteksi. Anda bisa beralih antara Gemini Live dan Demo Mode kapan saja.'
-                : 'GEMINI_API_KEY belum diisi. Semua agen tetap bekerja penuh menggunakan Local Demo Engine.'}
-            </p>
+            <div className="rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] p-2.5">
+              <div className="text-[11px] font-bold text-[#685544]">Video Renderer</div>
+              <div className={ai.ffmpegAvailable ? 'font-bold text-[#3B7A57]' : 'font-bold text-[#B83B3B]'}>
+                {ai.ffmpegAvailable ? 'FFmpeg Ready' : 'FFmpeg Offline'}
+              </div>
+            </div>
           </div>
 
           <div>
@@ -114,6 +141,22 @@ export const SettingsPanel: React.FC<Props> = ({
             </select>
           </div>
 
+          <div>
+            <label className="mb-1 flex items-center gap-1 font-bold text-[#2B2118]">
+              <Globe className="h-3.5 w-3.5 text-[#1E5F8A]" />
+              <span>Public HTTPS Base URL (Untuk Instagram Reels Live)</span>
+            </label>
+            <input
+              className="pixel-input"
+              placeholder="https://studio-anda.onrender.com"
+              value={publicBaseUrl}
+              onChange={(e) => setPublicBaseUrl(e.target.value)}
+            />
+            <p className="mt-1 text-[11px] text-[#685544]">
+              Meta Graph API menarik file MP4 Instagram Reels melalui URL publik HTTPS server ini.
+            </p>
+          </div>
+
           <label className="flex cursor-pointer items-center justify-between rounded border-2 border-[#D9CBB5] bg-[#FFFDF7] px-3 py-2">
             <div>
               <div className="font-bold text-[#2B2118]">Paksa Mode Demo Lokal</div>
@@ -145,24 +188,34 @@ export const SettingsPanel: React.FC<Props> = ({
         </div>
       </form>
 
-      {/* Modular Social Platform Adapters */}
+      {/* Modular Social & Video Platform Adapters */}
       <div className="pixel-panel p-4 lg:col-span-7">
         <div className="flex items-center gap-2 border-b-2 border-[#E5D7C0] pb-2.5">
           <Plug className="h-4 w-4 text-[#1E5F8A]" />
           <div>
             <h2 className="font-pixel text-sm font-bold text-[#2B2118]">
-              Multi-Platform Adapters ({connections.length} Platform)
+              Multi-Platform Video & Social Adapters ({connections.length})
             </h2>
             <p className="text-xs text-[#685544]">
-              Default berjalan di Mode Simulasi. Masukkan token resmi untuk mengaktifkan mode Live.
+              Default berjalan di Mode Simulasi. Isi Access Token + Account ID lalu pilih Live API
+              Mode untuk unggah video/konten nyata.
             </p>
           </div>
         </div>
 
+        {oauthNotice && (
+          <div className="mt-2.5 rounded border-2 border-[#D96B27] bg-[#FDEBD3] p-2.5 text-xs font-semibold text-[#2B2118]">
+            {oauthNotice}
+          </div>
+        )}
+
         <div className="mt-3 space-y-2.5">
           {connections.map((conn) => {
+            const meta = PLATFORM_META[conn.platform];
             const handleVal = handleInputs[conn.platform] ?? conn.handle;
+            const accountIdVal = accountIdInputs[conn.platform] ?? conn.accountId;
             const tokenVal = tokenInputs[conn.platform] ?? '';
+
             return (
               <div
                 key={conn.platform}
@@ -172,10 +225,34 @@ export const SettingsPanel: React.FC<Props> = ({
                   <div>
                     <span className="font-bold text-[#2B2118]">{conn.displayName}</span>
                     <span className="ml-2 text-[11px] text-[#685544]">
-                      Max {conn.maxChars} chars • {conn.aspectRatio}
+                      Max {conn.maxVideoSec}s video • {conn.aspectRatio}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {conn.oauthSupported && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOAuthConnect(conn.platform)}
+                        className="pixel-btn pixel-btn-neutral py-1 text-[11px]"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>Connect OAuth</span>
+                      </button>
+                    )}
+                    {conn.platform === 'tiktok' && (
+                      <select
+                        className="pixel-input w-auto py-1 text-[11px] font-bold"
+                        value={conn.publishTarget}
+                        onChange={(e) =>
+                          void onUpdateConnection(conn.platform, {
+                            publishTarget: e.target.value as 'direct' | 'inbox',
+                          })
+                        }
+                      >
+                        <option value="inbox">Inbox Draft (Sandbox)</option>
+                        <option value="direct">Direct Post</option>
+                      </select>
+                    )}
                     <select
                       className="pixel-input w-auto py-1 text-xs font-bold"
                       value={conn.mode}
@@ -204,7 +281,7 @@ export const SettingsPanel: React.FC<Props> = ({
 
                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-12">
                   <input
-                    className="pixel-input text-xs sm:col-span-4"
+                    className="pixel-input text-xs sm:col-span-3"
                     value={handleVal}
                     onChange={(e) =>
                       setHandleInputs((prev) => ({ ...prev, [conn.platform]: e.target.value }))
@@ -212,28 +289,37 @@ export const SettingsPanel: React.FC<Props> = ({
                     placeholder="@handle"
                   />
                   <input
+                    className="pixel-input text-xs sm:col-span-3"
+                    value={accountIdVal}
+                    onChange={(e) =>
+                      setAccountIdInputs((prev) => ({ ...prev, [conn.platform]: e.target.value }))
+                    }
+                    placeholder={meta.accountIdLabel}
+                  />
+                  <input
                     type="password"
-                    className="pixel-input text-xs sm:col-span-5"
+                    className="pixel-input text-xs sm:col-span-4"
                     value={tokenVal}
                     onChange={(e) =>
                       setTokenInputs((prev) => ({ ...prev, [conn.platform]: e.target.value }))
                     }
-                    placeholder="OAuth / Access Token (opsional)"
+                    placeholder="OAuth / Access Token"
                   />
                   <button
                     type="button"
                     onClick={async () => {
                       await onUpdateConnection(conn.platform, {
                         handle: handleVal,
+                        accountId: accountIdVal,
                         accessToken: tokenVal || undefined,
                       });
                       setTokenInputs((prev) => ({ ...prev, [conn.platform]: '' }));
                       setSavedPlatform(conn.platform);
                       setTimeout(() => setSavedPlatform(null), 1800);
                     }}
-                    className="pixel-btn pixel-btn-neutral sm:col-span-3"
+                    className="pixel-btn pixel-btn-neutral sm:col-span-2"
                   >
-                    {savedPlatform === conn.platform ? 'Tersimpan!' : 'Simpan Adapter'}
+                    {savedPlatform === conn.platform ? 'OK!' : 'Simpan'}
                   </button>
                 </div>
               </div>

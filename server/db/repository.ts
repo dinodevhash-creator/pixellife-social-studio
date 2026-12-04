@@ -11,13 +11,60 @@ import {
   type ContentItem,
   type ContentStatus,
   type InteractionItem,
+  type MediaAsset,
   type PlatformConnection,
   type PlatformId,
+  type PublishJob,
   type PublishMode,
 } from '../../shared/types.js';
 
 export function makeId(prefix: string): string {
   return `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function deriveAesKey(): Buffer | null {
+  const secret = process.env.APP_ENCRYPTION_KEY?.trim();
+  if (!secret) return null;
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
+function encryptSecret(plain: string): string {
+  const key = deriveAesKey();
+  if (!key) return plain;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`;
+}
+
+function decryptSecret(value: string): string {
+  if (!value.startsWith('enc:v1:')) return value;
+  const key = deriveAesKey();
+  if (!key) return '';
+  try {
+    const [, , ivB64, tagB64, dataB64] = value.split(':');
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(ivB64, 'base64'),
+    );
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+    const dec = Buffer.concat([
+      decipher.update(Buffer.from(dataB64, 'base64')),
+      decipher.final(),
+    ]);
+    return dec.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+export interface StoredConnectionConfig {
+  accessToken?: string;
+  refreshToken?: string;
+  accountId?: string;
+  publishTarget?: 'direct' | 'inbox';
 }
 
 export class StudioRepository {
@@ -166,7 +213,7 @@ export class StudioRepository {
     const rows = this.db
       .prepare('SELECT * FROM content_items ORDER BY created_at DESC')
       .all() as Array<Record<string, unknown>>;
-    return rows.map(this.mapContentRow);
+    return rows.map((r) => this.mapContentRow(r));
   }
 
   getContent(id: string): ContentItem | undefined {
@@ -182,9 +229,9 @@ export class StudioRepository {
         `INSERT INTO content_items (
           id, brand_id, platform, format, topic, trend_reason, viral_score,
           hook, caption, thread_posts_json, video_script_json, hashtags_json,
-          visual_spec_json, visual_svg, status, revision_notes, scheduled_at,
+          visual_spec_json, visual_svg, media_asset_id, status, revision_notes, scheduled_at,
           published_at, external_post_id, publish_mode, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         item.id,
@@ -201,6 +248,7 @@ export class StudioRepository {
         JSON.stringify(item.hashtags),
         JSON.stringify(item.visualSpec),
         item.visualSvg,
+        item.mediaAssetId ?? null,
         item.status,
         item.revisionNotes,
         item.scheduledAt,
@@ -227,9 +275,9 @@ export class StudioRepository {
         `UPDATE content_items SET
           platform = ?, format = ?, topic = ?, trend_reason = ?, viral_score = ?,
           hook = ?, caption = ?, thread_posts_json = ?, video_script_json = ?,
-          hashtags_json = ?, visual_spec_json = ?, visual_svg = ?, status = ?,
-          revision_notes = ?, scheduled_at = ?, published_at = ?, external_post_id = ?,
-          publish_mode = ?, updated_at = ?
+          hashtags_json = ?, visual_spec_json = ?, visual_svg = ?, media_asset_id = ?,
+          status = ?, revision_notes = ?, scheduled_at = ?, published_at = ?,
+          external_post_id = ?, publish_mode = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -245,6 +293,7 @@ export class StudioRepository {
         JSON.stringify(next.hashtags),
         JSON.stringify(next.visualSpec),
         next.visualSvg,
+        next.mediaAssetId ?? null,
         next.status,
         next.revisionNotes,
         next.scheduledAt,
@@ -265,9 +314,122 @@ export class StudioRepository {
          ORDER BY scheduled_at ASC`,
       )
       .all(nowIso) as Array<Record<string, unknown>>;
-    return rows.map(this.mapContentRow);
+    return rows.map((r) => this.mapContentRow(r));
   }
 
+  // Media Assets
+  listMediaAssets(): MediaAsset[] {
+    const rows = this.db
+      .prepare('SELECT * FROM media_assets ORDER BY created_at DESC LIMIT 60')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMediaRow(r));
+  }
+
+  getMediaAsset(id: string): MediaAsset | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM media_assets WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapMediaRow(row) : undefined;
+  }
+
+  createMediaAsset(asset: MediaAsset, thumbnailFilename?: string | null): MediaAsset {
+    this.db
+      .prepare(
+        `INSERT INTO media_assets (
+          id, filename, original_name, mime_type, size_bytes, duration_sec,
+          width, height, aspect_ratio, has_audio, source_type, parent_asset_id,
+          thumbnail_filename, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        asset.id,
+        asset.filename,
+        asset.originalName,
+        asset.mimeType,
+        asset.sizeBytes,
+        asset.durationSec,
+        asset.width,
+        asset.height,
+        asset.aspectRatio,
+        asset.hasAudio ? 1 : 0,
+        asset.sourceType,
+        asset.parentAssetId,
+        thumbnailFilename ?? null,
+        asset.createdAt,
+      );
+    return asset;
+  }
+
+  // Publish Jobs
+  listPublishJobs(limit = 60): PublishJob[] {
+    const rows = this.db
+      .prepare('SELECT * FROM publish_jobs ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapJobRow(r));
+  }
+
+  getPublishJob(id: string): PublishJob | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM publish_jobs WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapJobRow(row) : undefined;
+  }
+
+  createPublishJob(job: PublishJob): PublishJob {
+    this.db
+      .prepare(
+        `INSERT INTO publish_jobs (
+          id, content_id, media_asset_id, platform, mode, status, progress_pct,
+          external_post_id, permalink, error_message, retry_count, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        job.id,
+        job.contentId,
+        job.mediaAssetId,
+        job.platform,
+        job.mode,
+        job.status,
+        job.progressPct,
+        job.externalPostId,
+        job.permalink,
+        job.errorMessage,
+        job.retryCount,
+        job.createdAt,
+        job.updatedAt,
+      );
+    return job;
+  }
+
+  updatePublishJob(id: string, patch: Partial<PublishJob>): PublishJob {
+    const existing = this.getPublishJob(id);
+    if (!existing) throw new Error(`PublishJob not found: ${id}`);
+    const next: PublishJob = {
+      ...existing,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    this.db
+      .prepare(
+        `UPDATE publish_jobs SET
+          status = ?, progress_pct = ?, external_post_id = ?, permalink = ?,
+          error_message = ?, retry_count = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        next.status,
+        next.progressPct,
+        next.externalPostId,
+        next.permalink,
+        next.errorMessage,
+        next.retryCount,
+        next.updatedAt,
+        next.id,
+      );
+    return next;
+  }
+
+  // Platform Connections
   listConnections(): PlatformConnection[] {
     const rows = this.db
       .prepare('SELECT * FROM platform_connections')
@@ -276,7 +438,9 @@ export class StudioRepository {
     return ALL_PLATFORMS.map((platform) => {
       const meta = PLATFORM_META[platform];
       const row = map.get(platform);
-      const config = row ? (JSON.parse(String(row.config_json)) as Record<string, string>) : {};
+      const config = row
+        ? (JSON.parse(String(row.config_json)) as StoredConnectionConfig)
+        : {};
       const hasEnvToken = Boolean(this.getEnvTokenForPlatform(platform));
       const hasCredentials = hasEnvToken || Boolean(config.accessToken);
       return {
@@ -285,9 +449,13 @@ export class StudioRepository {
         enabled: row ? Boolean(row.enabled) : true,
         mode: (row?.mode === 'live' ? 'live' : 'simulation') as PublishMode,
         handle: row ? String(row.handle) : '@kopipixel.id',
+        accountId: config.accountId ?? '',
+        publishTarget: config.publishTarget === 'inbox' ? 'inbox' : 'direct',
         hasCredentials,
+        oauthSupported: meta.oauthSupported,
         apiGuide: meta.apiGuide,
         maxChars: meta.maxChars,
+        maxVideoSec: meta.maxVideoSec,
         aspectRatio: meta.aspectRatio,
         lastSyncedAt: row?.last_synced_at ? String(row.last_synced_at) : null,
       };
@@ -300,34 +468,69 @@ export class StudioRepository {
     return found;
   }
 
-  getConnectionToken(platform: PlatformId): string | null {
+  getConnectionSecrets(platform: PlatformId): {
+    accessToken: string | null;
+    refreshToken: string | null;
+    accountId: string;
+    publishTarget: 'direct' | 'inbox';
+  } {
     const row = this.db
       .prepare('SELECT config_json FROM platform_connections WHERE platform = ?')
       .get(platform) as { config_json: string } | undefined;
-    if (row) {
-      const cfg = JSON.parse(row.config_json) as Record<string, string>;
-      if (cfg.accessToken) return cfg.accessToken;
-    }
-    return this.getEnvTokenForPlatform(platform);
+    const cfg = row ? (JSON.parse(row.config_json) as StoredConnectionConfig) : {};
+    const storedToken = cfg.accessToken ? decryptSecret(cfg.accessToken) : null;
+    const storedRefresh = cfg.refreshToken ? decryptSecret(cfg.refreshToken) : null;
+    return {
+      accessToken: storedToken || this.getEnvTokenForPlatform(platform),
+      refreshToken: storedRefresh || null,
+      accountId: cfg.accountId ?? '',
+      publishTarget: cfg.publishTarget === 'inbox' ? 'inbox' : 'direct',
+    };
+  }
+
+  getConnectionToken(platform: PlatformId): string | null {
+    return this.getConnectionSecrets(platform).accessToken;
   }
 
   updateConnection(
     platform: PlatformId,
-    patch: { enabled?: boolean; mode?: PublishMode; handle?: string; accessToken?: string },
+    patch: {
+      enabled?: boolean;
+      mode?: PublishMode;
+      handle?: string;
+      accountId?: string;
+      publishTarget?: 'direct' | 'inbox';
+      accessToken?: string;
+      refreshToken?: string;
+    },
   ): PlatformConnection {
     const row = this.db
       .prepare('SELECT * FROM platform_connections WHERE platform = ?')
       .get(platform) as Record<string, unknown> | undefined;
     const currentConfig = row
-      ? (JSON.parse(String(row.config_json)) as Record<string, string>)
+      ? (JSON.parse(String(row.config_json)) as StoredConnectionConfig)
       : {};
     if (patch.accessToken !== undefined) {
       if (patch.accessToken.trim() === '') {
         delete currentConfig.accessToken;
       } else {
-        currentConfig.accessToken = patch.accessToken.trim();
+        currentConfig.accessToken = encryptSecret(patch.accessToken.trim());
       }
     }
+    if (patch.refreshToken !== undefined) {
+      if (patch.refreshToken.trim() === '') {
+        delete currentConfig.refreshToken;
+      } else {
+        currentConfig.refreshToken = encryptSecret(patch.refreshToken.trim());
+      }
+    }
+    if (patch.accountId !== undefined) {
+      currentConfig.accountId = patch.accountId.trim();
+    }
+    if (patch.publishTarget !== undefined) {
+      currentConfig.publishTarget = patch.publishTarget;
+    }
+
     const enabled = patch.enabled ?? (row ? Boolean(row.enabled) : true);
     const mode = patch.mode ?? (row?.mode === 'live' ? 'live' : 'simulation');
     const handle = patch.handle ?? (row ? String(row.handle) : '@kopipixel.id');
@@ -353,7 +556,7 @@ export class StudioRepository {
     const rows = this.db
       .prepare('SELECT * FROM interactions ORDER BY created_at DESC LIMIT 80')
       .all() as Array<Record<string, unknown>>;
-    return rows.map(this.mapInteractionRow);
+    return rows.map((r) => this.mapInteractionRow(r));
   }
 
   getInteraction(id: string): InteractionItem | undefined {
@@ -617,6 +820,7 @@ export class StudioRepository {
       hashtags: JSON.parse(String(row.hashtags_json)),
       visualSpec: JSON.parse(String(row.visual_spec_json)),
       visualSvg: String(row.visual_svg),
+      mediaAssetId: row.media_asset_id ? String(row.media_asset_id) : null,
       status: row.status as ContentStatus,
       revisionNotes: row.revision_notes ? String(row.revision_notes) : null,
       scheduledAt: row.scheduled_at ? String(row.scheduled_at) : null,
@@ -624,6 +828,46 @@ export class StudioRepository {
       externalPostId: row.external_post_id ? String(row.external_post_id) : null,
       publishMode: (row.publish_mode === 'live' ? 'live' : 'simulation') as PublishMode,
       createdBy: String(row.created_by),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private mapMediaRow(row: Record<string, unknown>): MediaAsset {
+    const filename = String(row.filename);
+    const thumb = row.thumbnail_filename ? String(row.thumbnail_filename) : null;
+    return {
+      id: String(row.id),
+      filename,
+      url: `/api/media/${encodeURIComponent(filename)}`,
+      originalName: String(row.original_name),
+      mimeType: String(row.mime_type),
+      sizeBytes: Number(row.size_bytes),
+      durationSec: Number(row.duration_sec),
+      width: Number(row.width),
+      height: Number(row.height),
+      aspectRatio: String(row.aspect_ratio),
+      hasAudio: Boolean(row.has_audio),
+      sourceType: row.source_type as MediaAsset['sourceType'],
+      parentAssetId: row.parent_asset_id ? String(row.parent_asset_id) : null,
+      thumbnailUrl: thumb ? `/api/media/${encodeURIComponent(thumb)}` : null,
+      createdAt: String(row.created_at),
+    };
+  }
+
+  private mapJobRow(row: Record<string, unknown>): PublishJob {
+    return {
+      id: String(row.id),
+      contentId: String(row.content_id),
+      mediaAssetId: row.media_asset_id ? String(row.media_asset_id) : null,
+      platform: row.platform as PlatformId,
+      mode: (row.mode === 'live' ? 'live' : 'simulation') as PublishMode,
+      status: row.status as PublishJob['status'],
+      progressPct: Number(row.progress_pct),
+      externalPostId: row.external_post_id ? String(row.external_post_id) : null,
+      permalink: row.permalink ? String(row.permalink) : null,
+      errorMessage: row.error_message ? String(row.error_message) : null,
+      retryCount: Number(row.retry_count),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };

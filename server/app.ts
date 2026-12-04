@@ -2,13 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
 import express, { type Express, type Request, type Response } from 'express';
+import multer from 'multer';
 import { z } from 'zod';
 import { ALL_PLATFORMS, type PlatformId, type StudioEvent } from '../shared/types.js';
 import { PlatformAdapterRegistry } from './adapters/registry.js';
 import { StudioOrchestrator } from './agents/orchestrator.js';
 import { AIService } from './ai/provider.js';
+import { buildOAuthStartUrl, exchangeOAuthCode } from './auth/oauth.js';
 import { createDatabase } from './db/database.js';
-import { StudioRepository } from './db/repository.js';
+import { makeId, StudioRepository } from './db/repository.js';
 import { generatePixelCardSvg } from './visuals/pixelCardGenerator.js';
 
 export interface AppContext {
@@ -37,6 +39,7 @@ const BrandUpdateSchema = z.object({
 
 export function createStudioApp(opts?: {
   dbPath?: string;
+  mediaDir?: string;
   stepDelayMs?: number;
   apiKey?: string;
 }): AppContext {
@@ -56,6 +59,19 @@ export function createStudioApp(opts?: {
   const adapters = new PlatformAdapterRegistry();
   const orchestrator = new StudioOrchestrator(repo, ai, adapters, {
     stepDelayMs: opts?.stepDelayMs,
+    mediaDir: opts?.mediaDir,
+  });
+
+  const upload = multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, orchestrator.mediaDir),
+      filename: (_req, file, cb) => {
+        const ext = path.extname(file.originalname || '.mp4').toLowerCase() || '.mp4';
+        const safeExt = ['.mp4', '.mov', '.webm', '.mkv'].includes(ext) ? ext : '.mp4';
+        cb(null, `${makeId('up')}${safeExt}`);
+      },
+    }),
+    limits: { fileSize: 200 * 1024 * 1024 },
   });
 
   const app = express();
@@ -63,17 +79,20 @@ export function createStudioApp(opts?: {
   app.use(express.json({ limit: '2mb' }));
 
   // Health
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'pixellife-social-studio' });
+  app.get('/api/health', async (_req, res) => {
+    const ffmpegAvailable = await orchestrator.ensureFfmpegStatus();
+    res.json({ ok: true, service: 'pixellife-social-studio', ffmpegAvailable });
   });
 
   // Full snapshot
-  app.get('/api/state', (_req, res) => {
+  app.get('/api/state', async (_req, res) => {
+    await orchestrator.ensureFfmpegStatus();
     res.json(orchestrator.getSnapshot());
   });
 
   // Real-time SSE stream
-  app.get('/api/events', (req: Request, res: Response) => {
+  app.get('/api/events', async (req: Request, res: Response) => {
+    await orchestrator.ensureFfmpegStatus();
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -83,7 +102,6 @@ export function createStudioApp(opts?: {
       res.write(`data: ${JSON.stringify(evt)}\n\n`);
     };
 
-    // Send immediate sync event
     send({
       type: 'state_sync',
       payload: orchestrator.getSnapshot(),
@@ -145,7 +163,186 @@ export function createStudioApp(opts?: {
     }
   });
 
-  // Content CRUD & Approval actions
+  // ===================== VIDEO & MEDIA STUDIO =====================
+  app.get('/api/media', (_req, res) => {
+    res.json(repo.listMediaAssets());
+  });
+
+  // Stream video/thumbnail safely with HTTP Range (206) support
+  app.get('/api/media/:filename', (req, res) => {
+    const safeName = path.basename(req.params.filename);
+    const fullPath = path.join(orchestrator.mediaDir, safeName);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Media file not found' });
+      return;
+    }
+
+    const ext = path.extname(safeName).toLowerCase();
+    const contentType =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.webm'
+          ? 'video/webm'
+          : ext === '.mov'
+            ? 'video/quicktime'
+            : 'video/mp4';
+
+    const stat = fs.statSync(fullPath);
+    const range = req.headers.range;
+    if (range && contentType.startsWith('video/')) {
+      const [startStr, endStr] = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(startStr, 10);
+      const end = endStr ? parseInt(endStr, 10) : stat.size - 1;
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
+        'Content-Type': contentType,
+      });
+      fs.createReadStream(fullPath, { start, end }).pipe(res);
+    } else {
+      res.writeHead(200, {
+        'Content-Length': stat.size,
+        'Accept-Ranges': 'bytes',
+        'Content-Type': contentType,
+      });
+      fs.createReadStream(fullPath).pipe(res);
+    }
+  });
+
+  app.post('/api/media/upload', upload.single('video'), async (req, res) => {
+    if (!req.file) {
+      res.status(400).json({ error: 'File video (field "video") wajib diunggah.' });
+      return;
+    }
+    try {
+      const asset = await orchestrator.registerUploadedVideo({
+        filename: req.file.filename,
+        originalName: req.file.originalname,
+        mimeType: req.file.mimetype,
+      });
+      res.status(201).json(asset);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Upload gagal' });
+    }
+  });
+
+  app.post('/api/media/:id/transform', async (req, res) => {
+    const schema = z.object({
+      targetAspect: z.enum(['keep', '9:16_blur', '9:16_crop', '1:1', '16:9']),
+      trimStartSec: z.number().min(0).optional(),
+      trimDurationSec: z.number().min(1).max(600).optional(),
+      subtitleText: z.string().max(1500).optional(),
+      watermarkText: z.string().max(60).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const asset = await orchestrator.transformVideo(req.params.id, parsed.data);
+      res.status(201).json(asset);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Transformasi gagal' });
+    }
+  });
+
+  app.post('/api/media/generate-short', async (req, res) => {
+    const schema = z.object({
+      contentId: z.string().optional(),
+      topic: z.string().max(160).optional(),
+      includeVoiceover: z.boolean().optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const result = await orchestrator.generateShortVideo(parsed.data);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Generate video gagal' });
+    }
+  });
+
+  app.post('/api/video/distribute', async (req, res) => {
+    const schema = z.object({
+      mediaAssetId: z.string().min(1),
+      platforms: z.array(PlatformEnum).min(1),
+      topicHint: z.string().max(200).optional(),
+      publishNow: z.boolean().optional(),
+      scheduledAt: z.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const result = await orchestrator.distributeVideoToPlatforms(parsed.data);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Distribusi video gagal' });
+    }
+  });
+
+  app.get('/api/jobs', (_req, res) => {
+    res.json(repo.listPublishJobs(60));
+  });
+
+  app.post('/api/jobs/:id/retry', async (req, res) => {
+    try {
+      const result = await orchestrator.retryPublishJob(req.params.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Retry job gagal' });
+    }
+  });
+
+  // OAuth2 endpoints for YouTube & TikTok
+  app.get('/api/oauth/:platform/start', (req, res) => {
+    const parsedPlatform = PlatformEnum.safeParse(req.params.platform);
+    if (!parsedPlatform.success) {
+      res.status(400).json({ error: 'Platform tidak valid' });
+      return;
+    }
+    const baseUrl =
+      repo.getSetting('public_base_url') ||
+      process.env.PUBLIC_BASE_URL ||
+      `${req.protocol}://${req.get('host')}`;
+    const info = buildOAuthStartUrl(parsedPlatform.data, baseUrl);
+    res.json(info);
+  });
+
+  app.get('/api/oauth/:platform/callback', async (req, res) => {
+    const parsedPlatform = PlatformEnum.safeParse(req.params.platform);
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    if (!parsedPlatform.success || !code) {
+      res.status(400).send('OAuth callback tidak valid (missing platform/code).');
+      return;
+    }
+    try {
+      const baseUrl =
+        repo.getSetting('public_base_url') ||
+        process.env.PUBLIC_BASE_URL ||
+        `${req.protocol}://${req.get('host')}`;
+      const tokens = await exchangeOAuthCode(parsedPlatform.data, code, baseUrl);
+      repo.updateConnection(parsedPlatform.data, {
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        mode: 'live',
+      });
+      orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+      res.redirect('/?oauth=connected');
+    } catch (err) {
+      res.status(500).send(`OAuth gagal: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  // ===================== CONTENT CRUD & APPROVAL =====================
   app.get('/api/content', (_req, res) => {
     res.json(repo.listContents());
   });
@@ -160,6 +357,7 @@ export function createStudioApp(opts?: {
       hook: z.string().optional(),
       caption: z.string().optional(),
       hashtags: z.array(z.string()).optional(),
+      mediaAssetId: z.string().nullable().optional(),
       scheduledAt: z.string().nullable().optional(),
       visualSpec: z
         .object({
@@ -281,6 +479,8 @@ export function createStudioApp(opts?: {
       enabled: z.boolean().optional(),
       mode: z.enum(['simulation', 'live']).optional(),
       handle: z.string().min(1).max(60).optional(),
+      accountId: z.string().max(120).optional(),
+      publishTarget: z.enum(['direct', 'inbox']).optional(),
       accessToken: z.string().optional(),
     });
     const parsed = schema.safeParse(req.body);
@@ -307,6 +507,7 @@ export function createStudioApp(opts?: {
       model: z.string().min(2).max(80).optional(),
       forceDemoMode: z.boolean().optional(),
       simulationSpeed: z.number().int().min(1).max(4).optional(),
+      publicBaseUrl: z.string().max(240).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -328,6 +529,9 @@ export function createStudioApp(opts?: {
     }
     if (parsed.data.simulationSpeed !== undefined) {
       repo.setSetting('simulation_speed', String(parsed.data.simulationSpeed));
+    }
+    if (parsed.data.publicBaseUrl !== undefined) {
+      repo.setSetting('public_base_url', parsed.data.publicBaseUrl.trim());
     }
 
     const snapshot = orchestrator.getSnapshot();
