@@ -9,7 +9,12 @@ import { ALL_PLATFORMS, type PlatformId, type StudioEvent } from '../shared/type
 import { PlatformAdapterRegistry } from './adapters/registry.js';
 import { StudioOrchestrator } from './agents/orchestrator.js';
 import { AIService } from './ai/provider.js';
-import { buildOAuthStartUrl, exchangeOAuthCode } from './auth/oauth.js';
+import {
+  buildOAuthStartUrl,
+  exchangeOAuthCode,
+  refreshYouTubeAccessToken,
+} from './auth/oauth.js';
+import { fetchAuthenticatedProfile } from './auth/profileSync.js';
 import { createDatabase } from './db/database.js';
 import { makeId, StudioRepository } from './db/repository.js';
 import { getLastFfmpegError } from './video/ffmpegUtils.js';
@@ -392,25 +397,121 @@ export function createStudioApp(opts?: {
         clientId: secrets.oauthClientId,
         clientSecret: secrets.oauthClientSecret,
       });
+
+      let syncedHandle: string | undefined;
+      let syncedAccountId: string | undefined;
+      let syncedDisplayName: string | undefined;
+      try {
+        const profile = await fetchAuthenticatedProfile(parsedPlatform.data, tokens.accessToken);
+        syncedHandle = profile.handle;
+        syncedAccountId = profile.accountId;
+        syncedDisplayName = profile.displayName;
+      } catch (profErr) {
+        console.warn('[OAuth Callback] Profile sync skipped:', profErr);
+      }
+
       repo.updateConnection(parsedPlatform.data, {
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
+        handle: syncedHandle,
+        accountId: syncedAccountId,
         mode: 'live',
       });
+
+      // Automatically sync Brand Profile handle/name if still using starter default
+      if (syncedHandle) {
+        const currentBrand = repo.getBrand();
+        if (currentBrand.handle === '@kopipixel.id') {
+          repo.updateBrand({
+            handle: syncedHandle,
+            ...(currentBrand.name === 'Kopi Pixel & Kreatif' && syncedDisplayName
+              ? { name: syncedDisplayName }
+              : {}),
+          });
+        }
+      }
+
       repo.addLog(
         null,
         'Raka',
         'success',
         'oauth_connected',
-        `OAuth ${parsedPlatform.data} berhasil terhubung dan Mode Live diaktifkan!`,
+        syncedHandle
+          ? `OAuth ${parsedPlatform.data} terhubung ke ${syncedHandle} (${syncedAccountId}) & Mode Live aktif!`
+          : `OAuth ${parsedPlatform.data} berhasil terhubung dan Mode Live diaktifkan!`,
       );
       orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
-      res.redirect(`/?oauth=connected&platform=${parsedPlatform.data}`);
+      const handleQuery = syncedHandle ? `&handle=${encodeURIComponent(syncedHandle)}` : '';
+      res.redirect(`/?oauth=connected&platform=${parsedPlatform.data}${handleQuery}`);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       res.redirect(
         `/?oauth=error&platform=${parsedPlatform.data}&reason=${encodeURIComponent(reason)}`,
       );
+    }
+  });
+
+  // 1-click Profile Sync for already-authenticated connections
+  app.post('/api/connections/:platform/sync-profile', async (req, res) => {
+    const parsedPlatform = PlatformEnum.safeParse(req.params.platform);
+    if (!parsedPlatform.success) {
+      res.status(400).json({ error: 'Platform tidak valid' });
+      return;
+    }
+
+    const platform = parsedPlatform.data;
+    const secrets = repo.getConnectionSecrets(platform);
+    let token = secrets.accessToken;
+
+    if (platform === 'youtube_shorts' && secrets.refreshToken) {
+      try {
+        token = await refreshYouTubeAccessToken(secrets.refreshToken, {
+          clientId: secrets.oauthClientId,
+          clientSecret: secrets.oauthClientSecret,
+        });
+        repo.updateConnection(platform, { accessToken: token });
+      } catch (refreshErr) {
+        console.warn('[sync-profile] YouTube token refresh warning:', refreshErr);
+      }
+    }
+
+    if (!token) {
+      res.status(400).json({ error: `Belum ada Access Token / OAuth aktif untuk ${platform}.` });
+      return;
+    }
+
+    try {
+      const profile = await fetchAuthenticatedProfile(platform, token);
+      const updatedConnection = repo.updateConnection(platform, {
+        handle: profile.handle,
+        accountId: profile.accountId,
+      });
+
+      const syncBrand = req.body?.syncBrand === true;
+      const currentBrand = repo.getBrand();
+      let updatedBrand = currentBrand;
+      if (syncBrand || currentBrand.handle === '@kopipixel.id') {
+        updatedBrand = repo.updateBrand({
+          handle: profile.handle,
+          ...(syncBrand || currentBrand.name === 'Kopi Pixel & Kreatif'
+            ? { name: profile.displayName }
+            : {}),
+        });
+      }
+
+      repo.addLog(
+        null,
+        'Raka',
+        'success',
+        'profile_synced',
+        `Profil ${updatedConnection.displayName} disinkronkan: ${profile.handle} (${profile.accountId}).`,
+      );
+      orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+      res.json({ profile, connection: updatedConnection, brand: updatedBrand });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyinkronkan profil akun.',
+      });
     }
   });
 

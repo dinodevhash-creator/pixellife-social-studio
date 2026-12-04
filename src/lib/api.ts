@@ -246,6 +246,23 @@ export const api = {
     });
   },
 
+  syncConnectionProfile: async (
+    platform: PlatformId,
+    opts?: { syncBrand?: boolean },
+  ): Promise<{
+    profile: { handle: string; accountId: string; displayName: string };
+    connection: PlatformConnection;
+    brand: BrandProfile;
+  }> => {
+    if (useStandalone) {
+      throw new Error('Sync Profil Akun OAuth hanya tersedia di Full-Stack Server (Fly.io / lokal).');
+    }
+    return request(`/api/connections/${platform}/sync-profile`, {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    });
+  },
+
   updateAISettings: async (patch: {
     geminiApiKey?: string;
     model?: string;

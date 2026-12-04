@@ -59,10 +59,15 @@ export function App() {
       const params = new URLSearchParams(window.location.search);
       const oauthStatus = params.get('oauth');
       const oauthPlatform = params.get('platform') || 'OAuth';
+      const oauthHandle = params.get('handle');
       const oauthReason = params.get('reason');
       if (oauthStatus === 'connected') {
         setActiveTab('settings');
-        showToast(`Akun ${oauthPlatform.replace('_', ' ')} berhasil terhubung & Mode Live aktif!`);
+        showToast(
+          oauthHandle
+            ? `Akun ${oauthPlatform.replace('_', ' ')} (${oauthHandle}) berhasil terhubung & Mode Live aktif!`
+            : `Akun ${oauthPlatform.replace('_', ' ')} berhasil terhubung & Mode Live aktif!`,
+        );
         window.history.replaceState({}, '', window.location.pathname);
       } else if (oauthStatus === 'error') {
         setActiveTab('settings');
@@ -379,6 +384,7 @@ export function App() {
 
           {activeTab === 'settings' && (
             <SettingsPanel
+              brand={state.brand}
               ai={state.ai}
               connections={state.connections}
               onSaveAISettings={async (patch) => {
@@ -389,6 +395,11 @@ export function App() {
                 await api.updateConnection(platform, patch);
                 showToast(`Adapter ${platform.toUpperCase()} diperbarui.`);
               }}
+              onApplyHandleToBrand={async (handle) => {
+                await api.updateBrand({ handle });
+                showToast(`Handle Brand Profile diperbarui menjadi ${handle}!`);
+              }}
+              onNotify={showToast}
             />
           )}
         </main>

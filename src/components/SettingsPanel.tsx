@@ -6,13 +6,16 @@ import {
   Globe,
   KeyRound,
   Plug,
+  RefreshCw,
   Save,
   Settings2,
   Sliders,
+  UserCheck,
 } from 'lucide-react';
 import {
   PLATFORM_META,
   type AISettingsStatus,
+  type BrandProfile,
   type PlatformConnection,
   type PlatformId,
   type PublishMode,
@@ -20,6 +23,7 @@ import {
 import { api } from '../lib/api';
 
 interface Props {
+  brand: BrandProfile;
   ai: AISettingsStatus;
   connections: PlatformConnection[];
   onSaveAISettings: (patch: {
@@ -42,13 +46,18 @@ interface Props {
       oauthClientSecret?: string;
     },
   ) => Promise<void>;
+  onApplyHandleToBrand: (handle: string) => Promise<void>;
+  onNotify: (msg: string) => void;
 }
 
 export const SettingsPanel: React.FC<Props> = ({
+  brand,
   ai,
   connections,
   onSaveAISettings,
   onUpdateConnection,
+  onApplyHandleToBrand,
+  onNotify,
 }) => {
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [model, setModel] = useState(ai.model);
@@ -61,6 +70,7 @@ export const SettingsPanel: React.FC<Props> = ({
   const [handleInputs, setHandleInputs] = useState<Record<string, string>>({});
   const [accountIdInputs, setAccountIdInputs] = useState<Record<string, string>>({});
   const [savedPlatform, setSavedPlatform] = useState<string | null>(null);
+  const [syncingPlatform, setSyncingPlatform] = useState<PlatformId | null>(null);
 
   // Per-platform inline OAuth state
   const [oauthLoading, setOauthLoading] = useState<PlatformId | null>(null);
@@ -166,6 +176,34 @@ export const SettingsPanel: React.FC<Props> = ({
       }));
     } finally {
       setOauthLoading(null);
+    }
+  };
+
+  const handleSyncProfile = async (platform: PlatformId) => {
+    setSyncingPlatform(platform);
+    setOauthErrors((prev) => ({ ...prev, [platform]: '' }));
+    try {
+      const res = await api.syncConnectionProfile(platform, { syncBrand: false });
+      setHandleInputs((prev) => {
+        const next = { ...prev };
+        delete next[platform];
+        return next;
+      });
+      setAccountIdInputs((prev) => {
+        const next = { ...prev };
+        delete next[platform];
+        return next;
+      });
+      onNotify(
+        `Profil ${PLATFORM_META[platform].displayName} tersinkron: ${res.profile.handle} (${res.profile.accountId})`,
+      );
+    } catch (err) {
+      setOauthErrors((prev) => ({
+        ...prev,
+        [platform]: err instanceof Error ? err.message : 'Gagal sinkron profil akun.',
+      }));
+    } finally {
+      setSyncingPlatform(null);
     }
   };
 
@@ -340,6 +378,36 @@ export const SettingsPanel: React.FC<Props> = ({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {conn.hasCredentials && (
+                      <button
+                        id={`btn-sync-profile-${conn.platform}`}
+                        type="button"
+                        disabled={syncingPlatform === conn.platform}
+                        onClick={() => void handleSyncProfile(conn.platform)}
+                        className="pixel-btn pixel-btn-sage py-1 text-[11px]"
+                        title="Tarik @handle & Channel/Account ID otomatis dari akun yang sudah di-auth"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${syncingPlatform === conn.platform ? 'animate-spin' : ''}`}
+                        />
+                        <span>
+                          {syncingPlatform === conn.platform ? 'Sync...' : 'Sync Profil'}
+                        </span>
+                      </button>
+                    )}
+                    {conn.hasCredentials &&
+                      conn.handle &&
+                      conn.handle !== brand.handle && (
+                        <button
+                          type="button"
+                          onClick={() => void onApplyHandleToBrand(conn.handle)}
+                          className="pixel-btn pixel-btn-neutral py-1 text-[11px]"
+                          title={`Ubah handle Brand Profile menjadi ${conn.handle}`}
+                        >
+                          <UserCheck className="h-3 w-3 text-[#3B7A57]" />
+                          <span>Pakai ke Brand</span>
+                        </button>
+                      )}
                     {conn.oauthSupported && (
                       <>
                         <button
