@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
+  Download,
   ExternalLink,
   Globe,
   KeyRound,
@@ -21,6 +22,7 @@ import {
   type PublishMode,
 } from '../../shared/types';
 import { api } from '../lib/api';
+import { TikTokDeveloperKitCard } from './TikTokDeveloperKitCard';
 
 interface Props {
   brand: BrandProfile;
@@ -219,8 +221,9 @@ export const SettingsPanel: React.FC<Props> = ({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="space-y-4 lg:col-span-5">
       {/* Gemini AI, FFmpeg Status & Public Base URL */}
-      <form onSubmit={handleSaveAI} className="pixel-panel p-4 lg:col-span-5">
+      <form onSubmit={handleSaveAI} className="pixel-panel p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#E5D7C0] pb-2.5">
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-[#D96B27]" />
@@ -337,6 +340,12 @@ export const SettingsPanel: React.FC<Props> = ({
           </div>
         </div>
       </form>
+
+      <TikTokDeveloperKitCard
+        publicBaseUrl={publicBaseUrl || ai.publicBaseUrl}
+        onNotify={onNotify}
+      />
+      </div>
 
       {/* Modular Social & Video Platform Adapters */}
       <div className="pixel-panel p-4 lg:col-span-7">
@@ -517,19 +526,42 @@ export const SettingsPanel: React.FC<Props> = ({
                         </li>
                       </ol>
                     ) : (
-                      <ol className="list-decimal space-y-0.5 pl-4 text-[11px] text-[#4F3F32]">
-                        <li>
-                          Buka <strong>TikTok Developer Portal</strong> → tambahkan produk{' '}
-                          <strong>Content Posting API</strong>.
-                        </li>
-                        <li>
-                          Tempel <em>Redirect URI</em> di bawah ini di pengaturan Login Kit / Web.
-                        </li>
-                        <li>
-                          Masukkan <strong>Client Key</strong> & <strong>Client Secret</strong> di
-                          bawah lalu klik <strong>Simpan & Hubungkan TikTok</strong>.
-                        </li>
-                      </ol>
+                      <div className="space-y-2">
+                        <ol className="list-decimal space-y-0.5 pl-4 text-[11px] text-[#4F3F32]">
+                          <li>
+                            Buka <strong>TikTok Developer Portal</strong> → tambahkan produk{' '}
+                            <strong>Login Kit</strong> &amp; <strong>Content Posting API</strong>.
+                          </li>
+                          <li>
+                            Unggah <strong>App Icon (1024×1024 PNG)</strong>, tempel{' '}
+                            <em>Terms/Privacy URL</em> &amp; <em>Redirect URI</em> (lihat juga{' '}
+                            <strong>TikTok Developer Portal Kit</strong> di panel kiri).
+                          </li>
+                          <li>
+                            Masukkan <strong>Client Key</strong> &amp; <strong>Client Secret</strong> di
+                            bawah lalu klik <strong>Simpan &amp; Hubungkan TikTok</strong>.
+                          </li>
+                        </ol>
+                        <div className="flex flex-wrap items-center gap-2 rounded border border-[#D9CBB5] bg-[#FFFDF7] p-2">
+                          <img
+                            src="icons/pixellife-app-icon-512.png"
+                            alt="PixelLife Icon"
+                            className="h-9 w-9 shrink-0 rounded border border-[#2B2118]"
+                          />
+                          <div className="min-w-0 flex-1 text-[11px] text-[#4F3F32]">
+                            <strong className="text-[#2B2118]">App Icon TikTok (1024×1024 PNG)</strong>
+                            <div>Siap unggah ke TikTok Developer Portal</div>
+                          </div>
+                          <a
+                            href="icons/pixellife-app-icon-1024.png"
+                            download="pixellife-app-icon-1024.png"
+                            className="pixel-btn pixel-btn-sage w-full py-1 text-[11px] sm:w-auto"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>Unduh 1024×1024</span>
+                          </a>
+                        </div>
+                      </div>
                     )}
 
                     <div>

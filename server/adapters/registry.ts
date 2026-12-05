@@ -145,6 +145,7 @@ class BaseSocialAdapter implements SocialPlatformAdapter {
           accountId: options?.accountId ?? connection.accountId ?? '',
           publishTarget: options?.publishTarget ?? connection.publishTarget ?? 'direct',
           publicBaseUrl: options?.publicBaseUrl ?? '',
+          tiktokOptions: options?.tiktokOptions,
           onProgress: options?.onProgress,
         });
         return {

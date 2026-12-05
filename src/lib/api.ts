@@ -11,6 +11,9 @@ import type {
   PublishMode,
   StudioEvent,
   StudioStateSnapshot,
+  TikTokCreatorInfo,
+  TikTokPostOptions,
+  TikTokVerificationConfig,
   VideoTransformOptions,
 } from '../../shared/types';
 import { standaloneEngine } from './standaloneEngine';
@@ -169,6 +172,7 @@ export const api = {
     topicHint?: string;
     publishNow?: boolean;
     scheduledAt?: string;
+    tiktokOptions?: TikTokPostOptions;
   }): Promise<{ contents: ContentItem[]; jobs: PublishJob[] }> => {
     if (useStandalone) {
       throw new Error('Distribusi video MP4 hanya tersedia di Full-Stack Server.');
@@ -186,6 +190,50 @@ export const api = {
     return request<{ content: ContentItem; job: PublishJob }>(`/api/jobs/${jobId}/retry`, {
       method: 'POST',
     });
+  },
+
+  getTikTokVerification: async (): Promise<TikTokVerificationConfig> => {
+    if (useStandalone) {
+      return {
+        filename: '',
+        content: '',
+        contactEmail: '',
+        verificationUrl: null,
+        configured: false,
+      };
+    }
+    return request<TikTokVerificationConfig>('/api/tiktok/verification');
+  },
+
+  saveTikTokVerification: async (patch: {
+    filename?: string;
+    content?: string;
+    contactEmail?: string;
+  }): Promise<TikTokVerificationConfig> => {
+    if (useStandalone) {
+      throw new Error(
+        'Verifikasi URL TikTok dinamis hanya aktif di Full-Stack Server (Fly.io / lokal).',
+      );
+    }
+    return request<TikTokVerificationConfig>('/api/tiktok/verification', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  getTikTokCreatorInfo: async (): Promise<{
+    connected: boolean;
+    creatorInfo: TikTokCreatorInfo | null;
+    error?: string;
+  }> => {
+    if (useStandalone) {
+      return {
+        connected: false,
+        creatorInfo: null,
+        error: 'TikTok Creator Info hanya tersedia di Full-Stack Server.',
+      };
+    }
+    return request('/api/tiktok/creator-info');
   },
 
   getOAuthStart: async (

@@ -414,6 +414,31 @@ export function App() {
             />
           )}
         </main>
+
+        {/* Always-visible official legal footer (required by TikTok Developer Portal App Review) */}
+        <footer className="flex flex-wrap items-center justify-between gap-2 rounded border-2 border-[#D9CBB5] bg-[#FFFDF7]/90 px-3 py-2 text-[11px] text-[#685544]">
+          <span className="font-semibold text-[#4F3F32]">
+            PixelLife Social Studio &bull; Autonomous Social &amp; Video Studio
+          </span>
+          <div className="flex flex-wrap items-center gap-3 font-bold">
+            <a
+              href={api.isStandalone() ? 'terms.html' : '/terms'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline decoration-[#D96B27] underline-offset-2 hover:text-[#2B2118]"
+            >
+              Terms of Service
+            </a>
+            <a
+              href={api.isStandalone() ? 'privacy.html' : '/privacy'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline decoration-[#D96B27] underline-offset-2 hover:text-[#2B2118]"
+            >
+              Privacy Policy
+            </a>
+          </div>
+        </footer>
       </div>
 
       {/* Mobile Bottom Navigation Bar */}

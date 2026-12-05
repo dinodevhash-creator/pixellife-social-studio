@@ -1,5 +1,69 @@
 import fs from 'node:fs';
-import type { LivePublishContext, LivePublishResponse } from './types.js';
+import type { TikTokCreatorInfo, TikTokPrivacyLevel } from '../../../shared/types.js';
+import type { FetchLike, LivePublishContext, LivePublishResponse } from './types.js';
+
+const VALID_PRIVACY_LEVELS: TikTokPrivacyLevel[] = [
+  'PUBLIC_TO_EVERYONE',
+  'MUTUAL_FOLLOW_FRIENDS',
+  'FOLLOWER_OF_CREATOR',
+  'SELF_ONLY',
+];
+
+/**
+ * TikTok Content Posting API v2 — Creator Info Query
+ * Required by TikTok Direct Post UX Guidelines before posting directly to a creator's account.
+ */
+export async function queryTikTokCreatorInfo(
+  accessToken: string,
+  fetchFn: FetchLike = fetch,
+): Promise<TikTokCreatorInfo> {
+  const res = await fetchFn('https://open.tiktokapis.com/v2/post/publish/creator_info/query/', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+    },
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`TikTok creator_info gagal (${res.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const json = (await res.json()) as {
+    data?: {
+      creator_username?: string;
+      creator_nickname?: string;
+      creator_avatar_url?: string;
+      privacy_level_options?: string[];
+      comment_disabled?: boolean;
+      duet_disabled?: boolean;
+      stitch_disabled?: boolean;
+      max_video_post_duration_sec?: number;
+    };
+    error?: { code?: string; message?: string };
+  };
+
+  if (json.error?.code && json.error.code !== 'ok') {
+    throw new Error(`TikTok creator_info error: ${json.error.message || json.error.code}`);
+  }
+
+  const data = json.data ?? {};
+  const privacyOptions = (data.privacy_level_options ?? ['SELF_ONLY']).filter(
+    (p): p is TikTokPrivacyLevel => VALID_PRIVACY_LEVELS.includes(p as TikTokPrivacyLevel),
+  );
+
+  return {
+    creatorUsername: data.creator_username || '',
+    creatorNickname: data.creator_nickname || data.creator_username || 'TikTok Creator',
+    creatorAvatarUrl: data.creator_avatar_url || null,
+    privacyLevelOptions: privacyOptions.length > 0 ? privacyOptions : ['SELF_ONLY'],
+    commentDisabled: Boolean(data.comment_disabled),
+    duetDisabled: Boolean(data.duet_disabled),
+    stitchDisabled: Boolean(data.stitch_disabled),
+    maxVideoPostDurationSec: Number(data.max_video_post_duration_sec) || 600,
+  };
+}
 
 /**
  * TikTok Content Posting API v2 — Chunked FILE_UPLOAD
@@ -26,6 +90,9 @@ export async function publishTikTokVideoLive(
 
   ctx.onProgress?.(12);
 
+  const ttOpts = ctx.tiktokOptions;
+  const privacyLevel: TikTokPrivacyLevel = ttOpts?.privacyLevel ?? 'SELF_ONLY';
+
   const payload =
     ctx.publishTarget === 'inbox'
       ? {
@@ -39,10 +106,12 @@ export async function publishTikTokVideoLive(
       : {
           post_info: {
             title: `${ctx.content.caption} ${ctx.content.hashtags.join(' ')}`.trim().slice(0, 2200),
-            privacy_level: 'SELF_ONLY',
-            disable_duet: false,
-            disable_comment: false,
-            disable_stitch: false,
+            privacy_level: privacyLevel,
+            disable_comment: ttOpts?.allowComment === undefined ? false : !ttOpts.allowComment,
+            disable_duet: ttOpts?.allowDuet === undefined ? false : !ttOpts.allowDuet,
+            disable_stitch: ttOpts?.allowStitch === undefined ? false : !ttOpts.allowStitch,
+            ...(ttOpts?.brandOrganicToggle ? { brand_organic_toggle: true } : {}),
+            ...(ttOpts?.brandContentToggle ? { brand_content_toggle: true } : {}),
           },
           source_info: {
             source: 'FILE_UPLOAD',

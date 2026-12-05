@@ -1,0 +1,33 @@
+{
+  "name": "PixelLife Social Studio",
+  "short_name": "PixelLife",
+  "description": "Autonomous 5-agent AI social media and multi-platform short video studio.",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#EFE6D5",
+  "theme_color": "#D96B27",
+  "icons": [
+    {
+      "src": "icons/favicon-64.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/pixellife-app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/pixellife-app-icon-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

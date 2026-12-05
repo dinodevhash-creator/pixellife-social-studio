@@ -144,6 +144,40 @@ export interface VideoTransformOptions {
   watermarkText?: string;
 }
 
+export type TikTokPrivacyLevel =
+  | 'PUBLIC_TO_EVERYONE'
+  | 'MUTUAL_FOLLOW_FRIENDS'
+  | 'FOLLOWER_OF_CREATOR'
+  | 'SELF_ONLY';
+
+export interface TikTokPostOptions {
+  privacyLevel?: TikTokPrivacyLevel;
+  allowComment?: boolean;
+  allowDuet?: boolean;
+  allowStitch?: boolean;
+  brandOrganicToggle?: boolean;
+  brandContentToggle?: boolean;
+}
+
+export interface TikTokCreatorInfo {
+  creatorUsername: string;
+  creatorNickname: string;
+  creatorAvatarUrl: string | null;
+  privacyLevelOptions: TikTokPrivacyLevel[];
+  commentDisabled: boolean;
+  duetDisabled: boolean;
+  stitchDisabled: boolean;
+  maxVideoPostDurationSec: number;
+}
+
+export interface TikTokVerificationConfig {
+  filename: string;
+  content: string;
+  contactEmail: string;
+  verificationUrl: string | null;
+  configured: boolean;
+}
+
 export type PublishJobStatus =
   | 'queued'
   | 'uploading'

@@ -6,6 +6,7 @@ import type {
   PlatformConnection,
   PlatformId,
   PublishMode,
+  TikTokPostOptions,
 } from '../../shared/types.js';
 
 export interface ValidationResult {
@@ -20,6 +21,7 @@ export interface PublishOptions {
   accountId?: string;
   publishTarget?: 'direct' | 'inbox';
   publicBaseUrl?: string;
+  tiktokOptions?: TikTokPostOptions;
   onProgress?: (pct: number) => void;
 }
 

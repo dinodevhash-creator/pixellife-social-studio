@@ -10,12 +10,13 @@ import {
   type PublishJob,
   type StudioEvent,
   type StudioStateSnapshot,
+  type TikTokPostOptions,
   type VideoTransformOptions,
   type VisualSpec,
 } from '../../shared/types.js';
 import { PlatformAdapterRegistry } from '../adapters/registry.js';
 import { AIService } from '../ai/provider.js';
-import { refreshYouTubeAccessToken } from '../auth/oauth.js';
+import { refreshTikTokAccessToken, refreshYouTubeAccessToken } from '../auth/oauth.js';
 import { makeId, StudioRepository } from '../db/repository.js';
 import {
   checkFfmpegAvailable,
@@ -325,6 +326,7 @@ export class StudioOrchestrator extends EventEmitter {
     topicHint?: string;
     publishNow?: boolean;
     scheduledAt?: string;
+    tiktokOptions?: TikTokPostOptions;
   }): Promise<{ contents: ContentItem[]; jobs: PublishJob[] }> {
     const media = this.repo.getMediaAsset(opts.mediaAssetId);
     if (!media) throw new Error(`Media asset tidak ditemukan: ${opts.mediaAssetId}`);
@@ -394,7 +396,11 @@ export class StudioOrchestrator extends EventEmitter {
       this.emitEvent('content_update', content);
 
       if (opts.publishNow) {
-        const { content: pubContent, job } = await this.publishContentWithJob(content.id);
+        const { content: pubContent, job } = await this.publishContentWithJob(
+          content.id,
+          undefined,
+          platform === 'tiktok' ? opts.tiktokOptions : undefined,
+        );
         contents.push(pubContent);
         jobs.push(job);
       } else {
@@ -745,6 +751,7 @@ export class StudioOrchestrator extends EventEmitter {
   async publishContentWithJob(
     contentId: string,
     existingJobId?: string,
+    tiktokOptions?: TikTokPostOptions,
   ): Promise<{ content: ContentItem; job: PublishJob }> {
     const existing = this.repo.getContent(contentId);
     if (!existing) throw new Error(`Konten tidak ditemukan: ${contentId}`);
@@ -812,6 +819,24 @@ export class StudioOrchestrator extends EventEmitter {
         } catch (refreshErr) {
           console.warn('[Orchestrator] YouTube token refresh skipped:', refreshErr);
         }
+      } else if (
+        existing.platform === 'tiktok' &&
+        connection.mode === 'live' &&
+        secrets.refreshToken
+      ) {
+        try {
+          const refreshed = await refreshTikTokAccessToken(secrets.refreshToken, {
+            clientId: secrets.oauthClientId,
+            clientSecret: secrets.oauthClientSecret,
+          });
+          effectiveToken = refreshed.accessToken;
+          this.repo.updateConnection('tiktok', {
+            accessToken: refreshed.accessToken,
+            ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
+          });
+        } catch (refreshErr) {
+          console.warn('[Orchestrator] TikTok token refresh skipped:', refreshErr);
+        }
       }
 
       const result = await adapter.publish(existing, connection, effectiveToken, {
@@ -820,6 +845,7 @@ export class StudioOrchestrator extends EventEmitter {
         accountId: secrets.accountId,
         publishTarget: secrets.publishTarget,
         publicBaseUrl,
+        tiktokOptions,
         onProgress: (pct) => {
           job = this.repo.updatePublishJob(job.id, {
             status: pct >= 80 && pct < 100 ? 'processing' : 'uploading',

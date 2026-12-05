@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -13,6 +13,7 @@ import {
   Scissors,
   Search,
   Send,
+  ShieldCheck,
   Sparkles,
   Upload,
   Video,
@@ -27,6 +28,8 @@ import {
   type PlatformConnection,
   type PlatformId,
   type PublishJob,
+  type TikTokCreatorInfo,
+  type TikTokPrivacyLevel,
   type VideoTransformOptions,
 } from '../../shared/types';
 import { api } from '../lib/api';
@@ -80,6 +83,17 @@ export const VideoStudioPanel: React.FC<Props> = ({
   const [distributing, setDistributing] = useState(false);
   const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
 
+  // TikTok Direct Post UX compliance state
+  const [ttCreatorInfo, setTtCreatorInfo] = useState<TikTokCreatorInfo | null>(null);
+  const [ttCreatorLoading, setTtCreatorLoading] = useState(false);
+  const [ttPrivacy, setTtPrivacy] = useState<TikTokPrivacyLevel | ''>('');
+  const [ttAllowComment, setTtAllowComment] = useState(false);
+  const [ttAllowDuet, setTtAllowDuet] = useState(false);
+  const [ttAllowStitch, setTtAllowStitch] = useState(false);
+  const [ttCommercialOn, setTtCommercialOn] = useState(false);
+  const [ttBrandOrganic, setTtBrandOrganic] = useState(false);
+  const [ttBrandContent, setTtBrandContent] = useState(false);
+
   // Google Drive Import & Browser state
   const [driveTab, setDriveTab] = useState<'link' | 'browse'>('link');
   const [driveUrlInput, setDriveUrlInput] = useState('');
@@ -109,6 +123,29 @@ export const VideoStudioPanel: React.FC<Props> = ({
 
   const scriptContents = contents.filter((c) => c.videoScript.length > 0);
   const isStandalone = api.isStandalone();
+  const tiktokConn = connections.find((c) => c.platform === 'tiktok');
+
+  const fetchTikTokCreatorInfo = async () => {
+    if (isStandalone || !tiktokConn?.hasCredentials) return;
+    setTtCreatorLoading(true);
+    try {
+      const res = await api.getTikTokCreatorInfo();
+      if (res.connected && res.creatorInfo) {
+        setTtCreatorInfo(res.creatorInfo);
+      }
+    } catch {
+      // keep silent fallback
+    } finally {
+      setTtCreatorLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (targetPlatforms.includes('tiktok') && tiktokConn?.hasCredentials && !isStandalone) {
+      void fetchTikTokCreatorInfo();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tiktokConn?.hasCredentials, isStandalone]);
 
   const handleLoadDriveFiles = async () => {
     setDriveLoading(true);
@@ -232,6 +269,20 @@ export const VideoStudioPanel: React.FC<Props> = ({
 
   const handleDistribute = async (publishNow: boolean) => {
     if (!selectedMedia) return;
+    const isTikTokDirectLive =
+      targetPlatforms.includes('tiktok') &&
+      tiktokConn?.mode === 'live' &&
+      tiktokConn?.publishTarget === 'direct';
+
+    if (isTikTokDirectLive && !ttPrivacy) {
+      onNotify('Pilih Privacy Level TikTok terlebih dahulu sebelum Direct Post.');
+      return;
+    }
+    if (isTikTokDirectLive && ttCommercialOn && !ttBrandOrganic && !ttBrandContent) {
+      onNotify('Pilih minimal 1 opsi Commercial Content (Your Brand / Branded Content) untuk TikTok.');
+      return;
+    }
+
     setDistributing(true);
     try {
       const res = await api.distributeVideo({
@@ -239,6 +290,16 @@ export const VideoStudioPanel: React.FC<Props> = ({
         platforms: targetPlatforms,
         topicHint: distTopicHint.trim() || undefined,
         publishNow,
+        tiktokOptions: targetPlatforms.includes('tiktok')
+          ? {
+              privacyLevel: (ttPrivacy || 'SELF_ONLY') as TikTokPrivacyLevel,
+              allowComment: ttAllowComment,
+              allowDuet: ttAllowDuet,
+              allowStitch: ttAllowStitch,
+              brandOrganicToggle: ttCommercialOn && ttBrandOrganic,
+              brandContentToggle: ttCommercialOn && ttBrandContent,
+            }
+          : undefined,
       });
       onNotify(
         publishNow
@@ -763,6 +824,195 @@ export const VideoStudioPanel: React.FC<Props> = ({
                       placeholder="Contoh: Tutorial seduh V60 30 detik untuk pemula"
                     />
                   </div>
+
+                  {/* TikTok Content Posting API Direct Post Compliance UX */}
+                  {targetPlatforms.includes('tiktok') && (
+                    <div
+                      id="tiktok-direct-post-compliance"
+                      className="space-y-2.5 rounded border-2 border-[#0F766E] bg-[#F2FBF9] p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-bold text-[#2B2118]">
+                          <ShieldCheck className="h-4 w-4 text-[#0F766E]" />
+                          <span>
+                            Pengaturan Posting TikTok (
+                            {ttCreatorInfo?.creatorNickname || tiktokConn?.handle || '@tiktok'})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded bg-[#0F766E] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#FFFDF7]">
+                            {tiktokConn?.publishTarget === 'inbox' ? 'Inbox Draft' : 'Direct Post'}
+                          </span>
+                          {tiktokConn?.hasCredentials && (
+                            <button
+                              type="button"
+                              disabled={ttCreatorLoading}
+                              onClick={() => void fetchTikTokCreatorInfo()}
+                              className="pixel-btn pixel-btn-neutral py-0.5 text-[10px]"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${ttCreatorLoading ? 'animate-spin' : ''}`}
+                              />
+                              <span>Creator Info</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-bold text-[#2B2118]">
+                            Privacy Level TikTok
+                          </label>
+                          <select
+                            id="select-tiktok-privacy"
+                            className="pixel-input text-xs"
+                            value={ttPrivacy}
+                            onChange={(e) =>
+                              setTtPrivacy(e.target.value as TikTokPrivacyLevel | '')
+                            }
+                          >
+                            <option value="">-- Pilih Privasi Video --</option>
+                            {(
+                              ttCreatorInfo?.privacyLevelOptions ?? [
+                                'PUBLIC_TO_EVERYONE',
+                                'MUTUAL_FOLLOW_FRIENDS',
+                                'FOLLOWER_OF_CREATOR',
+                                'SELF_ONLY',
+                              ]
+                            ).map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt === 'PUBLIC_TO_EVERYONE'
+                                  ? 'Public (Everyone)'
+                                  : opt === 'MUTUAL_FOLLOW_FRIENDS'
+                                    ? 'Friends (Mutual Followers)'
+                                    : opt === 'FOLLOWER_OF_CREATOR'
+                                      ? 'Followers Only'
+                                      : 'Only Me (Private / Sandbox)'}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[11px] font-bold text-[#2B2118]">
+                            Izinkan Interaksi Penonton
+                          </label>
+                          <div className="flex flex-wrap gap-3 rounded border border-[#D9CBB5] bg-[#FFFDF7] px-2.5 py-2 text-[11px]">
+                            <label
+                              className={`flex items-center gap-1 font-semibold ${
+                                ttCreatorInfo?.commentDisabled
+                                  ? 'cursor-not-allowed text-[#9B8B7A]'
+                                  : 'cursor-pointer text-[#2B2118]'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={Boolean(ttCreatorInfo?.commentDisabled)}
+                                checked={ttAllowComment && !ttCreatorInfo?.commentDisabled}
+                                onChange={(e) => setTtAllowComment(e.target.checked)}
+                                className="accent-[#0F766E]"
+                              />
+                              <span>Comment</span>
+                            </label>
+                            <label
+                              className={`flex items-center gap-1 font-semibold ${
+                                ttCreatorInfo?.duetDisabled
+                                  ? 'cursor-not-allowed text-[#9B8B7A]'
+                                  : 'cursor-pointer text-[#2B2118]'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={Boolean(ttCreatorInfo?.duetDisabled)}
+                                checked={ttAllowDuet && !ttCreatorInfo?.duetDisabled}
+                                onChange={(e) => setTtAllowDuet(e.target.checked)}
+                                className="accent-[#0F766E]"
+                              />
+                              <span>Duet</span>
+                            </label>
+                            <label
+                              className={`flex items-center gap-1 font-semibold ${
+                                ttCreatorInfo?.stitchDisabled
+                                  ? 'cursor-not-allowed text-[#9B8B7A]'
+                                  : 'cursor-pointer text-[#2B2118]'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={Boolean(ttCreatorInfo?.stitchDisabled)}
+                                checked={ttAllowStitch && !ttCreatorInfo?.stitchDisabled}
+                                onChange={(e) => setTtAllowStitch(e.target.checked)}
+                                className="accent-[#0F766E]"
+                              />
+                              <span>Stitch</span>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 rounded border border-[#D9CBB5] bg-[#FFFDF7] p-2 text-[11px]">
+                        <label className="flex cursor-pointer items-center justify-between gap-2 font-bold text-[#2B2118]">
+                          <span>Disclose Commercial Content (Promosi / Sponsor)</span>
+                          <input
+                            type="checkbox"
+                            checked={ttCommercialOn}
+                            onChange={(e) => setTtCommercialOn(e.target.checked)}
+                            className="h-4 w-4 accent-[#0F766E]"
+                          />
+                        </label>
+                        {ttCommercialOn && (
+                          <div className="flex flex-wrap gap-3 pt-1">
+                            <label className="flex cursor-pointer items-center gap-1.5 text-[#4F3F32]">
+                              <input
+                                type="checkbox"
+                                checked={ttBrandOrganic}
+                                onChange={(e) => setTtBrandOrganic(e.target.checked)}
+                                className="accent-[#0F766E]"
+                              />
+                              <span>Your Brand (Promosi produk/bisnis sendiri)</span>
+                            </label>
+                            <label className="flex cursor-pointer items-center gap-1.5 text-[#4F3F32]">
+                              <input
+                                type="checkbox"
+                                checked={ttBrandContent}
+                                onChange={(e) => setTtBrandContent(e.target.checked)}
+                                className="accent-[#0F766E]"
+                              />
+                              <span>Branded Content (Kemitraan berbayar pihak ketiga)</span>
+                            </label>
+                          </div>
+                        )}
+                      </div>
+
+                      <p className="text-[11px] font-medium text-[#4F3F32]">
+                        By posting, you agree to TikTok&rsquo;s{' '}
+                        <a
+                          href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-bold text-[#0F766E] underline"
+                        >
+                          Music Usage Confirmation
+                        </a>
+                        {ttCommercialOn && ttBrandContent ? (
+                          <>
+                            {' '}
+                            and{' '}
+                            <a
+                              href="https://www.tiktok.com/legal/page/global/bc-policy/en"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-bold text-[#0F766E] underline"
+                            >
+                              Branded Content Policy
+                            </a>
+                          </>
+                        ) : null}
+                        .
+                      </p>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end">
                     <button

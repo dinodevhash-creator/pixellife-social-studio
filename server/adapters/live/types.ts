@@ -1,4 +1,4 @@
-import type { ContentItem, MediaAsset } from '../../../shared/types.js';
+import type { ContentItem, MediaAsset, TikTokPostOptions } from '../../../shared/types.js';
 
 export type FetchLike = typeof fetch;
 
@@ -10,6 +10,7 @@ export interface LivePublishContext {
   accountId: string;
   publishTarget: 'direct' | 'inbox';
   publicBaseUrl: string;
+  tiktokOptions?: TikTokPostOptions;
   onProgress?: (pct: number) => void;
   fetchFn?: FetchLike;
 }

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { PlatformId } from '../../shared/types.js';
 
 export interface OAuthClientCreds {
@@ -77,12 +78,13 @@ export function buildOAuthStartUrl(
         missingEnv: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET'],
       };
     }
+    const csrfState = `pixellife-${crypto.randomBytes(10).toString('hex')}`;
     const params = new URLSearchParams({
       client_key: clientId,
       redirect_uri: redirectUri,
       response_type: 'code',
       scope: 'user.info.basic,video.upload,video.publish',
-      state: 'pixellife-tiktok',
+      state: csrfState,
     });
     return {
       configured: true,
@@ -176,4 +178,43 @@ export async function refreshYouTubeAccessToken(
     throw new Error('Google OAuth tidak mengembalikan access_token baru.');
   }
   return data.access_token;
+}
+
+export async function refreshTikTokAccessToken(
+  refreshToken: string,
+  dbCreds?: OAuthClientCreds,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ accessToken: string; refreshToken?: string }> {
+  const { clientId, clientSecret } = resolveOAuthCreds('tiktok', dbCreds);
+  if (!clientId || !clientSecret) {
+    throw new Error('TikTok Client Key/Secret tidak tersedia untuk refresh token.');
+  }
+  const res = await fetchFn('https://open.tiktokapis.com/v2/oauth/token/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_key: clientId,
+      client_secret: clientSecret,
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`TikTok token refresh failed (${res.status}): ${txt.slice(0, 180)}`);
+  }
+  const data = (await res.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    error_description?: string;
+  };
+  if (!data.access_token) {
+    throw new Error(
+      data.error_description || 'TikTok OAuth tidak mengembalikan access_token baru.',
+    );
+  }
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+  };
 }

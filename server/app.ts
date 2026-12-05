@@ -7,16 +7,19 @@ import multer from 'multer';
 import { z } from 'zod';
 import { ALL_PLATFORMS, type PlatformId, type StudioEvent } from '../shared/types.js';
 import { PlatformAdapterRegistry } from './adapters/registry.js';
+import { queryTikTokCreatorInfo } from './adapters/live/tiktok.js';
 import { StudioOrchestrator } from './agents/orchestrator.js';
 import { AIService } from './ai/provider.js';
 import {
   buildOAuthStartUrl,
   exchangeOAuthCode,
+  refreshTikTokAccessToken,
   refreshYouTubeAccessToken,
 } from './auth/oauth.js';
 import { fetchAuthenticatedProfile } from './auth/profileSync.js';
 import { createDatabase } from './db/database.js';
 import { makeId, StudioRepository } from './db/repository.js';
+import { renderPrivacyPolicyHtml, renderTermsOfServiceHtml } from './legal/pages.js';
 import { getLastFfmpegError } from './video/ffmpegUtils.js';
 import {
   downloadGoogleDriveFile,
@@ -91,6 +94,32 @@ export function createStudioApp(opts?: {
   app.use(cors());
   app.use(express.json({ limit: '2mb' }));
 
+  const getTikTokVerificationState = () => {
+    const filename = (
+      repo.getSetting('tiktok_verify_filename') ||
+      process.env.TIKTOK_SITE_VERIFICATION_FILE ||
+      ''
+    ).trim();
+    const content = (
+      repo.getSetting('tiktok_verify_content') ||
+      process.env.TIKTOK_SITE_VERIFICATION_CONTENT ||
+      ''
+    ).trim();
+    const contactEmail = (
+      repo.getSetting('legal_contact_email') ||
+      process.env.LEGAL_CONTACT_EMAIL ||
+      ''
+    ).trim();
+    return { filename, content, contactEmail };
+  };
+
+  const resolvePublicBaseUrl = (req: Request) =>
+    (
+      repo.getSetting('public_base_url') ||
+      process.env.PUBLIC_BASE_URL ||
+      `${req.protocol}://${req.get('host')}`
+    ).replace(/\/$/, '');
+
   // Optional Basic Auth guard for public cloud servers (Fly.io)
   const configuredPassword = (
     opts?.accessPassword ??
@@ -100,11 +129,26 @@ export function createStudioApp(opts?: {
 
   if (configuredPassword) {
     app.use((req, res, next) => {
-      // Allow Fly.io health check, Meta Instagram Reels video pulls, and OAuth callbacks
+      const verify = getTikTokVerificationState();
+      const isPublicVerificationFile =
+        req.method === 'GET' &&
+        Boolean(verify.filename && verify.content) &&
+        req.path === `/${verify.filename}`;
+
+      // Allow Fly.io health check, Meta Reels video pulls, OAuth callbacks,
+      // official Terms/Privacy legal pages, public app icons, and TikTok URL verification files
       if (
         req.path === '/api/health' ||
+        isPublicVerificationFile ||
         (req.method === 'GET' && req.path.startsWith('/api/media/')) ||
-        (req.method === 'GET' && /^\/api\/oauth\/[^/]+\/callback$/.test(req.path))
+        (req.method === 'GET' && /^\/api\/oauth\/[^/]+\/callback$/.test(req.path)) ||
+        (req.method === 'GET' &&
+          (req.path === '/terms' ||
+            req.path === '/privacy' ||
+            req.path === '/terms.html' ||
+            req.path === '/privacy.html' ||
+            req.path === '/manifest.webmanifest' ||
+            req.path.startsWith('/icons/')))
       ) {
         return next();
       }
@@ -125,6 +169,33 @@ export function createStudioApp(opts?: {
       res.status(401).json({ error: 'Authentication required' });
     });
   }
+
+  // Official public Legal pages required by TikTok Developer Portal & Google OAuth
+  app.get(['/terms', '/terms.html'], (req, res) => {
+    const { contactEmail } = getTikTokVerificationState();
+    res
+      .status(200)
+      .type('text/html; charset=utf-8')
+      .send(
+        renderTermsOfServiceHtml({
+          siteUrl: resolvePublicBaseUrl(req),
+          contactEmail,
+        }),
+      );
+  });
+
+  app.get(['/privacy', '/privacy.html'], (req, res) => {
+    const { contactEmail } = getTikTokVerificationState();
+    res
+      .status(200)
+      .type('text/html; charset=utf-8')
+      .send(
+        renderPrivacyPolicyHtml({
+          siteUrl: resolvePublicBaseUrl(req),
+          contactEmail,
+        }),
+      );
+  });
 
   // Health
   app.get('/api/health', async (_req, res) => {
@@ -427,6 +498,23 @@ export function createStudioApp(opts?: {
       topicHint: z.string().max(200).optional(),
       publishNow: z.boolean().optional(),
       scheduledAt: z.string().optional(),
+      tiktokOptions: z
+        .object({
+          privacyLevel: z
+            .enum([
+              'PUBLIC_TO_EVERYONE',
+              'MUTUAL_FOLLOW_FRIENDS',
+              'FOLLOWER_OF_CREATOR',
+              'SELF_ONLY',
+            ])
+            .optional(),
+          allowComment: z.boolean().optional(),
+          allowDuet: z.boolean().optional(),
+          allowStitch: z.boolean().optional(),
+          brandOrganicToggle: z.boolean().optional(),
+          brandContentToggle: z.boolean().optional(),
+        })
+        .optional(),
     });
     const parsed = schema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -577,6 +665,20 @@ export function createStudioApp(opts?: {
       } catch (refreshErr) {
         console.warn('[sync-profile] YouTube token refresh warning:', refreshErr);
       }
+    } else if (platform === 'tiktok' && secrets.refreshToken) {
+      try {
+        const refreshed = await refreshTikTokAccessToken(secrets.refreshToken, {
+          clientId: secrets.oauthClientId,
+          clientSecret: secrets.oauthClientSecret,
+        });
+        token = refreshed.accessToken;
+        repo.updateConnection(platform, {
+          accessToken: refreshed.accessToken,
+          ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
+        });
+      } catch (refreshErr) {
+        console.warn('[sync-profile] TikTok token refresh warning:', refreshErr);
+      }
     }
 
     if (!token) {
@@ -615,6 +717,116 @@ export function createStudioApp(opts?: {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Gagal menyinkronkan profil akun.',
+      });
+    }
+  });
+
+  // TikTok Developer URL Ownership Verification & Legal Contact Settings
+  app.get('/api/tiktok/verification', (req, res) => {
+    const state = getTikTokVerificationState();
+    const baseUrl = resolvePublicBaseUrl(req);
+    const configured = Boolean(state.filename && state.content);
+    res.json({
+      filename: state.filename,
+      content: state.content,
+      contactEmail: state.contactEmail,
+      verificationUrl: configured ? `${baseUrl}/${state.filename}` : null,
+      configured,
+    });
+  });
+
+  app.put('/api/tiktok/verification', (req, res) => {
+    const schema = z.object({
+      filename: z
+        .string()
+        .trim()
+        .max(120)
+        .refine(
+          (val) => val === '' || /^[a-zA-Z0-9._-]+\.txt$/.test(val),
+          'Nama file verifikasi harus berupa file .txt tanpa spasi/slash (contoh: tiktokAbc123.txt).',
+        )
+        .optional(),
+      content: z.string().trim().max(500).optional(),
+      contactEmail: z.string().trim().max(160).optional(),
+    });
+
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Input tidak valid.' });
+      return;
+    }
+
+    if (parsed.data.filename !== undefined) {
+      repo.setSetting('tiktok_verify_filename', parsed.data.filename);
+    }
+    if (parsed.data.content !== undefined) {
+      repo.setSetting('tiktok_verify_content', parsed.data.content);
+    }
+    if (parsed.data.contactEmail !== undefined) {
+      repo.setSetting('legal_contact_email', parsed.data.contactEmail);
+    }
+
+    const updated = getTikTokVerificationState();
+    const baseUrl = resolvePublicBaseUrl(req);
+    const configured = Boolean(updated.filename && updated.content);
+
+    repo.addLog(
+      null,
+      'Raka',
+      'info',
+      'tiktok_verification_updated',
+      configured
+        ? `File verifikasi URL TikTok "${updated.filename}" aktif secara live.`
+        : 'Pengaturan verifikasi TikTok & kontak legal diperbarui.',
+    );
+
+    res.json({
+      filename: updated.filename,
+      content: updated.content,
+      contactEmail: updated.contactEmail,
+      verificationUrl: configured ? `${baseUrl}/${updated.filename}` : null,
+      configured,
+    });
+  });
+
+  // TikTok Creator Info Query (required for Direct Post UX compliance)
+  app.get('/api/tiktok/creator-info', async (_req, res) => {
+    const secrets = repo.getConnectionSecrets('tiktok');
+    let token = secrets.accessToken;
+
+    if (secrets.refreshToken) {
+      try {
+        const refreshed = await refreshTikTokAccessToken(secrets.refreshToken, {
+          clientId: secrets.oauthClientId,
+          clientSecret: secrets.oauthClientSecret,
+        });
+        token = refreshed.accessToken;
+        repo.updateConnection('tiktok', {
+          accessToken: refreshed.accessToken,
+          ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
+        });
+      } catch (refreshErr) {
+        console.warn('[tiktok/creator-info] token refresh warning:', refreshErr);
+      }
+    }
+
+    if (!token) {
+      res.json({
+        connected: false,
+        creatorInfo: null,
+        error: 'Belum terhubung ke TikTok OAuth.',
+      });
+      return;
+    }
+
+    try {
+      const creatorInfo = await queryTikTokCreatorInfo(token);
+      res.json({ connected: true, creatorInfo });
+    } catch (err) {
+      res.json({
+        connected: false,
+        creatorInfo: null,
+        error: err instanceof Error ? err.message : 'Gagal membaca creator_info TikTok.',
       });
     }
   });
@@ -816,6 +1028,16 @@ export function createStudioApp(opts?: {
     const snapshot = orchestrator.getSnapshot();
     orchestrator.emitEvent('state_sync', snapshot);
     res.json(snapshot.ai);
+  });
+
+  // Dynamic TikTok Developer URL ownership verification file (e.g. /tiktokXXXX.txt)
+  app.get('/:verifyFile', (req, res, next) => {
+    const verify = getTikTokVerificationState();
+    if (verify.filename && verify.content && req.params.verifyFile === verify.filename) {
+      res.status(200).type('text/plain; charset=utf-8').send(verify.content);
+      return;
+    }
+    next();
   });
 
   // Serve built frontend in production
