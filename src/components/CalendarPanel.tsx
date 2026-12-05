@@ -28,7 +28,7 @@ export const CalendarPanel: React.FC<Props> = ({ contents, onPublishNow, onResch
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       {/* Upcoming Scheduled Queue */}
       <div className="pixel-panel p-4 lg:col-span-7">
-        <div className="flex items-center justify-between border-b-2 border-[#E5D7C0] pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-1 border-b-2 border-[#E5D7C0] pb-2.5">
           <div className="flex items-center gap-2">
             <Calendar className="h-4 w-4 text-[#1E5F8A]" />
             <h2 className="font-pixel text-sm font-bold text-[#2B2118]">
@@ -56,14 +56,16 @@ export const CalendarPanel: React.FC<Props> = ({ contents, onPublishNow, onResch
                     >
                       {meta.displayName}
                     </span>
-                    <span className="text-xs font-extrabold text-[#2B2118]">{item.topic}</span>
+                    <span className="break-words text-xs font-extrabold text-[#2B2118]">
+                      {item.topic}
+                    </span>
                   </div>
                   <p className="mt-1 line-clamp-2 text-xs text-[#685544]">{item.caption}</p>
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <Clock className="h-3.5 w-3.5 text-[#D96B27]" />
+                  <div className="mt-2 flex items-center gap-2">
+                    <Clock className="h-3.5 w-3.5 shrink-0 text-[#D96B27]" />
                     <input
                       type="datetime-local"
-                      className="pixel-input w-auto py-1 text-xs"
+                      className="pixel-input w-full py-1 text-xs sm:w-auto"
                       defaultValue={toLocalDatetimeInput(item.scheduledAt)}
                       onChange={(e) => {
                         if (e.target.value) {
@@ -85,7 +87,7 @@ export const CalendarPanel: React.FC<Props> = ({ contents, onPublishNow, onResch
                       setBusyId(null);
                     }
                   }}
-                  className="pixel-btn pixel-btn-primary shrink-0"
+                  className="pixel-btn pixel-btn-primary w-full shrink-0 sm:w-auto"
                 >
                   <Send className="h-3.5 w-3.5" />
                   <span>{busyId === item.id ? 'Mengirim...' : 'Publish Sekarang'}</span>
@@ -140,8 +142,10 @@ export const CalendarPanel: React.FC<Props> = ({ contents, onPublishNow, onResch
                       : ''}
                   </span>
                 </div>
-                <p className="mt-1 font-bold text-[#2B2118]">{item.topic}</p>
-                <p className="mt-0.5 text-[11px] text-[#8C7865]">ID: {item.externalPostId}</p>
+                <p className="mt-1 break-words font-bold text-[#2B2118]">{item.topic}</p>
+                <p className="mt-0.5 break-all text-[11px] text-[#8C7865]">
+                  ID: {item.externalPostId}
+                </p>
               </div>
             );
           })}

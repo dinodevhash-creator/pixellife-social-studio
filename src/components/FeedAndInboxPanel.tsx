@@ -57,15 +57,15 @@ export const FeedAndInboxPanel: React.FC<Props> = ({
                 key={item.id}
                 className="rounded border-2 border-[#D9CBB5] bg-[#FFFDF7] p-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
                     <span
-                      className="rounded border border-[#2B2118] px-2 py-0.5 text-[11px] font-bold text-[#FFFDF7]"
+                      className="shrink-0 rounded border border-[#2B2118] px-2 py-0.5 text-[11px] font-bold text-[#FFFDF7]"
                       style={{ backgroundColor: meta.accentColor }}
                     >
                       {meta.displayName}
                     </span>
-                    <span className="text-xs font-bold text-[#2B2118]">{brand.handle}</span>
+                    <span className="truncate text-xs font-bold text-[#2B2118]">{brand.handle}</span>
                   </div>
                   <button
                     type="button"
@@ -90,8 +90,8 @@ export const FeedAndInboxPanel: React.FC<Props> = ({
                     className="pixel-svg-preview overflow-hidden rounded border-2 border-[#2B2118] sm:col-span-5"
                     dangerouslySetInnerHTML={{ __html: item.visualSvg }}
                   />
-                  <div className="sm:col-span-7">
-                    <p className="whitespace-pre-line text-xs leading-relaxed text-[#2B2118]">
+                  <div className="min-w-0 sm:col-span-7">
+                    <p className="break-words whitespace-pre-line text-xs leading-relaxed text-[#2B2118]">
                       {item.caption}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1">
@@ -141,7 +141,7 @@ export const FeedAndInboxPanel: React.FC<Props> = ({
                 setSimulating(false);
               }
             }}
-            className="pixel-btn pixel-btn-primary"
+            className="pixel-btn pixel-btn-primary w-full sm:w-auto"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>{simulating ? 'Memproses...' : 'Simulasi Interaksi Baru'}</span>

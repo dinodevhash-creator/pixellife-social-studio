@@ -91,8 +91,8 @@ export const MissionControlPanel: React.FC<Props> = ({
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       {/* Brand Persona & Campaign Brief */}
       <form onSubmit={handleSave} className="pixel-panel p-4 lg:col-span-7">
-        <div className="flex items-center justify-between gap-2 border-b-2 border-[#E5D7C0] pb-2.5">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#E5D7C0] pb-2.5">
+          <div className="min-w-0">
             <h2 className="font-pixel text-sm font-bold text-[#2B2118]">
               Brand Persona & Mission Brief
             </h2>
@@ -100,7 +100,7 @@ export const MissionControlPanel: React.FC<Props> = ({
               Atur identitas brand agar 5 agen AI menghasilkan konten yang konsisten.
             </p>
           </div>
-          <button type="submit" disabled={saving} className="pixel-btn pixel-btn-sage">
+          <button type="submit" disabled={saving} className="pixel-btn pixel-btn-sage w-full sm:w-auto">
             {savedNotice ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
             <span>{savedNotice ? 'Tersimpan' : saving ? 'Menyimpan...' : 'Simpan Profil'}</span>
           </button>

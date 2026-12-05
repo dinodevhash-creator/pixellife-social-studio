@@ -26,8 +26,8 @@ export const AgentRosterBar: React.FC<Props> = ({
   const selected = agents.find((a) => a.id === selectedAgentId) ?? agents[0];
 
   return (
-    <div className="pixel-panel p-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+    <div className="pixel-panel p-2.5 sm:p-3">
+      <div className="no-scrollbar flex snap-x gap-2 overflow-x-auto pb-1 sm:grid sm:grid-cols-5 sm:overflow-visible sm:pb-0">
         {agents.map((agent) => {
           const active = selected?.id === agent.id;
           return (
@@ -35,14 +35,14 @@ export const AgentRosterBar: React.FC<Props> = ({
               key={agent.id}
               type="button"
               onClick={() => onSelectAgent(agent.id)}
-              className={`rounded border-2 p-2 text-left transition-all ${
+              className={`min-w-[132px] shrink-0 snap-start rounded border-2 p-2 text-left transition-all sm:min-w-0 ${
                 active
                   ? 'border-[#2B2118] bg-[#FDEBD3] shadow-[2px_2px_0px_#2B2118]'
                   : 'border-[#D9CBB5] bg-[#FFFDF7] hover:border-[#2B2118]'
               }`}
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="flex items-center gap-1.5 font-bold text-xs text-[#2B2118]">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-[#2B2118]">
                   <span
                     className="inline-block h-3 w-3 rounded-xs border border-[#2B2118]"
                     style={{ backgroundColor: agent.palette.shirt }}
@@ -72,10 +72,10 @@ export const AgentRosterBar: React.FC<Props> = ({
       </div>
 
       {selected && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] px-3 py-2.5">
+        <div className="mt-2.5 flex flex-col gap-2.5 rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] px-3 py-2.5 sm:mt-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold text-sm text-[#2B2118]">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-sm font-bold text-[#2B2118]">
                 {selected.name} — {selected.title}
               </span>
               <span className="rounded border border-[#2B2118] bg-[#FFFDF7] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#2B2118]">
@@ -99,7 +99,7 @@ export const AgentRosterBar: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onCoffeeBreak(selected.id)}
-            className="pixel-btn pixel-btn-neutral shrink-0"
+            className="pixel-btn pixel-btn-neutral w-full shrink-0 sm:w-auto"
           >
             <Coffee className="h-3.5 w-3.5 text-[#8B5A2B]" />
             <span>Coffee Break</span>

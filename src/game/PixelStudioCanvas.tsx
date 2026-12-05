@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { AgentState } from '../../shared/types';
 import { drawPixelAgent, drawStudioEnvironment, getTimePhase } from './sprites';
 import {
@@ -32,6 +33,7 @@ export const PixelStudioCanvas: React.FC<Props> = ({
   clockMinutes,
   pipelineRunning,
 }) => {
+  const [collapsed, setCollapsed] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animMapRef = useRef<Map<string, AgentAnimState>>(new Map());
   const agentsRef = useRef<AgentState[]>(agents);
@@ -42,12 +44,10 @@ export const PixelStudioCanvas: React.FC<Props> = ({
   selectedRef.current = selectedAgentId;
   clockRef.current = clockMinutes;
 
-  // Sync new agent target zones into smooth pathfinding queues
   useEffect(() => {
     const map = animMapRef.current;
     agents.forEach((agent, idx) => {
       const spot = ZONE_SPOTS[agent.zone] ?? ZONE_SPOTS.meeting_table;
-      // Offset slightly if multiple agents share a zone
       const targetTile: GridPoint = {
         x: Math.min(GRID_COLS - 2, spot.targetTile.x + (idx % 2 === 0 ? 0 : 1)),
         y: spot.targetTile.y,
@@ -68,6 +68,7 @@ export const PixelStudioCanvas: React.FC<Props> = ({
   }, [agents]);
 
   useEffect(() => {
+    if (collapsed) return;
     let rafId = 0;
     let tick = 0;
 
@@ -124,7 +125,6 @@ export const PixelStudioCanvas: React.FC<Props> = ({
             );
           }
 
-          // Ambient day/sunset/night cozy lighting pass
           const time = getTimePhase(clockRef.current);
           if (time.ambientOverlay !== 'rgba(255, 255, 255, 0)') {
             ctx.fillStyle = time.ambientOverlay;
@@ -137,7 +137,7 @@ export const PixelStudioCanvas: React.FC<Props> = ({
 
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, []);
+  }, [collapsed]);
 
   const handleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -149,7 +149,7 @@ export const PixelStudioCanvas: React.FC<Props> = ({
     const clickY = (e.clientY - rect.top) * scaleY;
 
     let closestId: string | null = null;
-    let bestDist = 42;
+    let bestDist = 54; // generous tap radius for touchscreens
     for (const agent of agents) {
       const anim = animMapRef.current.get(agent.id);
       if (!anim) continue;
@@ -170,36 +170,59 @@ export const PixelStudioCanvas: React.FC<Props> = ({
 
   return (
     <div className="pixel-panel overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2B2118] bg-[#F4EAD8] px-3.5 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2B2118] bg-[#F4EAD8] px-3 py-2 sm:px-3.5">
         <div className="flex items-center gap-2">
-          <span className="font-pixel text-xs font-bold uppercase text-[#2B2118]">
-            PixelLife Studio Floor
+          <span className="font-pixel text-[11px] font-bold uppercase text-[#2B2118] sm:text-xs">
+            PixelLife Floor
           </span>
-          <span className="rounded border border-[#2B2118] bg-[#FFFDF7] px-2 py-0.5 text-[11px] font-bold text-[#685544]">
+          <span className="rounded border border-[#2B2118] bg-[#FFFDF7] px-2 py-0.5 text-[10px] font-bold text-[#685544] sm:text-[11px]">
             {time.label}
           </span>
         </div>
+
         <div className="flex items-center gap-2 text-xs font-semibold text-[#685544]">
           {pipelineRunning ? (
-            <span className="rounded border border-[#2B2118] bg-[#D96B27] px-2 py-0.5 text-[11px] font-bold text-[#FFFDF7]">
-              TIM AGEN SEDANG BEKERJA...
+            <span className="rounded border border-[#2B2118] bg-[#D96B27] px-2 py-0.5 text-[10px] font-bold text-[#FFFDF7] sm:text-[11px]">
+              AGEN BEKERJA...
             </span>
           ) : (
-            <span>Klik karakter di studio untuk inspeksi & coffee break</span>
+            <span className="hidden sm:inline">
+              Klik karakter di studio untuk inspeksi & coffee break
+            </span>
           )}
+          <button
+            id="btn-toggle-studio-canvas"
+            type="button"
+            onClick={() => setCollapsed((prev) => !prev)}
+            className="inline-flex items-center gap-1 rounded border-2 border-[#2B2118] bg-[#FFFDF7] px-2 py-1 text-[11px] font-bold text-[#2B2118]"
+          >
+            {collapsed ? (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" />
+                <span>Tampilkan</span>
+              </>
+            ) : (
+              <>
+                <ChevronUp className="h-3.5 w-3.5" />
+                <span>Lipat</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      <div className="relative bg-[#3B281B] p-1.5">
-        <canvas
-          ref={canvasRef}
-          width={GRID_COLS * TILE_SIZE}
-          height={GRID_ROWS * TILE_SIZE}
-          onClick={handleClick}
-          className="pixel-canvas block h-auto w-full cursor-pointer rounded-sm"
-          aria-label="PixelLife Social Studio 2D Canvas"
-        />
-      </div>
+      {!collapsed && (
+        <div className="relative bg-[#3B281B] p-1 sm:p-1.5">
+          <canvas
+            ref={canvasRef}
+            width={GRID_COLS * TILE_SIZE}
+            height={GRID_ROWS * TILE_SIZE}
+            onClick={handleClick}
+            className="pixel-canvas block h-auto w-full cursor-pointer rounded-sm"
+            aria-label="PixelLife Social Studio 2D Canvas"
+          />
+        </div>
+      )}
     </div>
   );
 };

@@ -188,39 +188,49 @@ export function App() {
   const scheduledCount = state.contents.filter((c) => c.status === 'scheduled').length;
   const pendingInboxCount = state.interactions.filter((i) => i.status === 'pending').length;
 
-  const tabs: Array<{ id: TabId; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: 'mission', label: 'Mission Control', icon: <Compass className="h-4 w-4" /> },
+  const tabs: Array<{
+    id: TabId;
+    label: string;
+    shortLabel: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
+    { id: 'mission', label: 'Mission Control', shortLabel: 'Mission', icon: <Compass className="h-4 w-4" /> },
     {
       id: 'video',
       label: 'Video Studio',
+      shortLabel: 'Video',
       icon: <Film className="h-4 w-4" />,
       badge: state.mediaAssets.length,
     },
     {
       id: 'approval',
       label: 'Approval Queue',
+      shortLabel: 'Queue',
       icon: <CheckSquare className="h-4 w-4" />,
       badge: pendingCount,
     },
     {
       id: 'calendar',
       label: 'Calendar',
+      shortLabel: 'Jadwal',
       icon: <Calendar className="h-4 w-4" />,
       badge: scheduledCount,
     },
     {
       id: 'feed',
       label: 'Feed & Auto-Reply',
+      shortLabel: 'Inbox',
       icon: <MessageSquare className="h-4 w-4" />,
       badge: pendingInboxCount,
     },
-    { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="h-4 w-4" /> },
-    { id: 'settings', label: 'Settings & Adapters', icon: <Settings className="h-4 w-4" /> },
+    { id: 'analytics', label: 'Analytics', shortLabel: 'Analitik', icon: <BarChart3 className="h-4 w-4" /> },
+    { id: 'settings', label: 'Settings & Adapters', shortLabel: 'Settings', icon: <Settings className="h-4 w-4" /> },
   ];
 
   return (
-    <div className="min-h-screen bg-[#EFE6D5] pb-12">
-      <div className="mx-auto max-w-7xl space-y-4 px-3 py-4 sm:px-5">
+    <div className="min-h-screen bg-[#EFE6D5] pb-24 md:pb-12">
+      <div className="mx-auto max-w-7xl space-y-3 px-2.5 py-3 sm:space-y-4 sm:px-5 sm:py-4">
         <TopHud
           brand={state.brand}
           ai={state.ai}
@@ -236,7 +246,7 @@ export function App() {
           }}
         />
 
-        <section className="space-y-3" aria-label="Virtual Pixel Life Studio">
+        <section className="space-y-2.5 sm:space-y-3" aria-label="Virtual Pixel Life Studio">
           <PixelStudioCanvas
             agents={state.agents}
             selectedAgentId={selectedAgentId}
@@ -256,7 +266,8 @@ export function App() {
           />
         </section>
 
-        <nav className="flex flex-wrap gap-2" aria-label="Command Center Tabs">
+        {/* Desktop & Tablet Tab Bar */}
+        <nav className="hidden flex-wrap gap-2 md:flex" aria-label="Command Center Tabs">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -405,10 +416,52 @@ export function App() {
         </main>
       </div>
 
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        id="mobile-bottom-nav"
+        aria-label="Mobile Bottom Navigation"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t-2 border-[#2B2118] bg-[#FFFDF7] shadow-[0_-2px_0px_#2B2118] md:hidden"
+      >
+        <div className="no-scrollbar flex items-stretch justify-between gap-0.5 overflow-x-auto px-1 py-1">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                id={`mobile-tab-${tab.id}`}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative flex min-w-[50px] flex-1 flex-col items-center justify-center gap-0.5 rounded px-1 py-1.5 text-[10px] font-bold transition-colors ${
+                  active
+                    ? 'bg-[#D96B27] text-[#FFFDF7] shadow-[inset_0_0_0_1.5px_#2B2118]'
+                    : 'text-[#4F3F32] active:bg-[#EFE6D5]'
+                }`}
+              >
+                <span className="relative">
+                  {tab.icon}
+                  {tab.badge !== undefined && tab.badge > 0 && (
+                    <span
+                      className={`absolute -top-1.5 -right-2.5 min-w-[15px] rounded-full border border-[#2B2118] px-1 text-center text-[9px] leading-tight font-extrabold ${
+                        active
+                          ? 'bg-[#2B2118] text-[#FFFDF7]'
+                          : 'bg-[#D96B27] text-[#FFFDF7]'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </span>
+                <span className="truncate">{tab.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {toast && (
         <div
           role="status"
-          className="fixed right-4 bottom-4 z-50 rounded border-2 border-[#2B2118] bg-[#2B2118] px-4 py-2.5 text-xs font-bold text-[#FFFDF7] shadow-[3px_3px_0px_#D96B27]"
+          className="fixed right-3 bottom-20 left-3 z-50 rounded border-2 border-[#2B2118] bg-[#2B2118] px-4 py-2.5 text-xs font-bold text-[#FFFDF7] shadow-[3px_3px_0px_#D96B27] md:right-4 md:bottom-4 md:left-auto"
         >
           {toast}
         </div>

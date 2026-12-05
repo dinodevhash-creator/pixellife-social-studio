@@ -221,7 +221,7 @@ export const SettingsPanel: React.FC<Props> = ({
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
       {/* Gemini AI, FFmpeg Status & Public Base URL */}
       <form onSubmit={handleSaveAI} className="pixel-panel p-4 lg:col-span-5">
-        <div className="flex items-center justify-between border-b-2 border-[#E5D7C0] pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#E5D7C0] pb-2.5">
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-[#D96B27]" />
             <h2 className="font-pixel text-sm font-bold text-[#2B2118]">
@@ -445,7 +445,7 @@ export const SettingsPanel: React.FC<Props> = ({
                     )}
                     {conn.platform === 'tiktok' && (
                       <select
-                        className="pixel-input w-auto py-1 text-[11px] font-bold"
+                        className="pixel-input max-w-full w-auto py-1 text-[11px] font-bold"
                         value={conn.publishTarget}
                         onChange={(e) =>
                           void onUpdateConnection(conn.platform, {
@@ -458,7 +458,7 @@ export const SettingsPanel: React.FC<Props> = ({
                       </select>
                     )}
                     <select
-                      className="pixel-input w-auto py-1 text-xs font-bold"
+                      className="pixel-input max-w-full w-auto py-1 text-xs font-bold"
                       value={conn.mode}
                       onChange={(e) =>
                         void onUpdateConnection(conn.platform, {
@@ -481,12 +481,12 @@ export const SettingsPanel: React.FC<Props> = ({
                   </div>
                 </div>
 
-                <p className="mt-1 text-[11px] text-[#685544]">{conn.apiGuide}</p>
+                <p className="mt-1 break-words text-[11px] text-[#685544]">{conn.apiGuide}</p>
 
                 {/* Inline OAuth Setup Panel directly inside the platform card */}
                 {conn.oauthSupported && isSetupOpen && (
                   <div className="mt-2.5 space-y-2 rounded border-2 border-[#D96B27] bg-[#FFF8EE] p-3">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-[#2B2118]">
                         Setup OAuth {conn.displayName} (Langsung dari Dashboard)
                       </span>
@@ -536,17 +536,17 @@ export const SettingsPanel: React.FC<Props> = ({
                       <label className="mb-1 block text-[11px] font-bold text-[#2B2118]">
                         Authorized Redirect URI (Salin & tempel di Console):
                       </label>
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-col gap-1.5 sm:flex-row">
                         <input
                           readOnly
                           value={redirectUri}
                           onFocus={(e) => e.target.select()}
-                          className="pixel-input flex-1 bg-[#F7F0E3] font-mono text-[11px]"
+                          className="pixel-input min-w-0 flex-1 bg-[#F7F0E3] font-mono text-[11px]"
                         />
                         <button
                           type="button"
                           onClick={() => void copyRedirectUri(conn.platform, redirectUri)}
-                          className="pixel-btn pixel-btn-neutral shrink-0 py-1 text-[11px]"
+                          className="pixel-btn pixel-btn-neutral w-full shrink-0 py-1 text-[11px] sm:w-auto"
                         >
                           {copiedUriFor === conn.platform ? (
                             <Check className="h-3 w-3 text-[#3B7A57]" />
@@ -595,18 +595,18 @@ export const SettingsPanel: React.FC<Props> = ({
                     </div>
 
                     {cardError && (
-                      <div className="rounded border border-[#B83B3B] bg-[#FCE8E8] px-2.5 py-1.5 text-[11px] font-bold text-[#B83B3B]">
+                      <div className="break-words rounded border border-[#B83B3B] bg-[#FCE8E8] px-2.5 py-1.5 text-[11px] font-bold text-[#B83B3B]">
                         {cardError}
                       </div>
                     )}
 
-                    <div className="flex flex-wrap justify-end gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end">
                       <button
                         type="button"
                         onClick={() =>
                           setOauthSetupOpen((prev) => ({ ...prev, [conn.platform]: false }))
                         }
-                        className="pixel-btn pixel-btn-neutral py-1 text-[11px]"
+                        className="pixel-btn pixel-btn-neutral w-full py-1 text-[11px] sm:w-auto"
                       >
                         Tutup
                       </button>
@@ -614,7 +614,7 @@ export const SettingsPanel: React.FC<Props> = ({
                         type="button"
                         disabled={isOAuthBusy}
                         onClick={() => void handleSaveAndConnectOAuth(conn.platform)}
-                        className="pixel-btn pixel-btn-primary py-1 text-[11px]"
+                        className="pixel-btn pixel-btn-primary w-full py-1 text-[11px] sm:w-auto"
                       >
                         <ExternalLink className="h-3 w-3" />
                         <span>
@@ -630,7 +630,7 @@ export const SettingsPanel: React.FC<Props> = ({
                 )}
 
                 {cardError && !isSetupOpen && (
-                  <div className="mt-2 rounded border border-[#B83B3B] bg-[#FCE8E8] px-2.5 py-1.5 text-[11px] font-bold text-[#B83B3B]">
+                  <div className="mt-2 break-words rounded border border-[#B83B3B] bg-[#FCE8E8] px-2.5 py-1.5 text-[11px] font-bold text-[#B83B3B]">
                     {cardError}
                   </div>
                 )}

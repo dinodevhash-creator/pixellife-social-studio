@@ -475,10 +475,10 @@ export const VideoStudioPanel: React.FC<Props> = ({
                   Tempel link Google Drive (<em>Anyone with the link</em> atau file privat jika
                   sudah login Google OAuth):
                 </p>
-                <div className="flex gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row">
                   <input
                     id="input-gdrive-url"
-                    className="pixel-input flex-1 text-xs"
+                    className="pixel-input min-w-0 flex-1 text-xs"
                     placeholder="https://drive.google.com/file/d/.../view"
                     value={driveUrlInput}
                     onChange={(e) => setDriveUrlInput(e.target.value)}
@@ -488,7 +488,7 @@ export const VideoStudioPanel: React.FC<Props> = ({
                     type="button"
                     disabled={Boolean(driveImportingId) || !driveUrlInput.trim() || isStandalone}
                     onClick={() => void handleImportFromDrive(driveUrlInput)}
-                    className="pixel-btn pixel-btn-sage shrink-0"
+                    className="pixel-btn pixel-btn-sage w-full shrink-0 sm:w-auto"
                   >
                     <CloudDownload className="h-3.5 w-3.5" />
                     <span>{driveImportingId === driveUrlInput.trim() ? 'Mengimpor...' : 'Import'}</span>
@@ -620,7 +620,7 @@ export const VideoStudioPanel: React.FC<Props> = ({
                   </div>
 
                   <div className="space-y-2.5 text-xs sm:col-span-7">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block font-bold text-[#2B2118]">
                           Konversi Rasio
@@ -764,12 +764,12 @@ export const VideoStudioPanel: React.FC<Props> = ({
                     />
                   </div>
 
-                  <div className="flex flex-wrap justify-end gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:justify-end">
                     <button
                       type="button"
                       disabled={distributing || isStandalone}
                       onClick={() => void handleDistribute(false)}
-                      className="pixel-btn pixel-btn-sage"
+                      className="pixel-btn pixel-btn-sage w-full sm:w-auto"
                     >
                       <CalendarClock className="h-3.5 w-3.5" />
                       <span>Jadwalkan ({targetPlatforms.length} Platform)</span>
@@ -779,7 +779,7 @@ export const VideoStudioPanel: React.FC<Props> = ({
                       type="button"
                       disabled={distributing || isStandalone}
                       onClick={() => void handleDistribute(true)}
-                      className="pixel-btn pixel-btn-primary"
+                      className="pixel-btn pixel-btn-primary w-full sm:w-auto"
                     >
                       <Send className="h-3.5 w-3.5" />
                       <span>
@@ -810,7 +810,7 @@ export const VideoStudioPanel: React.FC<Props> = ({
 
       {/* Real-Time Publish Job Tracker */}
       <div className="pixel-panel p-4">
-        <div className="flex items-center justify-between border-b-2 border-[#E5D7C0] pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-1 border-b-2 border-[#E5D7C0] pb-2.5">
           <h2 className="font-pixel text-sm font-bold text-[#2B2118]">
             Publish Job Tracker ({publishJobs.length})
           </h2>
@@ -825,9 +825,9 @@ export const VideoStudioPanel: React.FC<Props> = ({
             return (
               <div
                 key={job.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] px-3 py-2 text-xs"
+                className="flex flex-col gap-2.5 rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] px-3 py-2.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
               >
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span
                     className="rounded px-2 py-0.5 text-[10px] font-bold text-[#FFFDF7]"
                     style={{ backgroundColor: meta.accentColor }}
@@ -850,7 +850,7 @@ export const VideoStudioPanel: React.FC<Props> = ({
                   </span>
                 </div>
 
-                <div className="min-w-[160px] flex-1">
+                <div className="w-full min-w-0 sm:min-w-[160px] sm:flex-1">
                   <div className="h-2.5 w-full overflow-hidden rounded border border-[#2B2118] bg-[#FFFDF7]">
                     <div
                       className="h-full transition-all"
@@ -866,16 +866,16 @@ export const VideoStudioPanel: React.FC<Props> = ({
                     />
                   </div>
                   {job.errorMessage && (
-                    <p className="mt-1 text-[11px] font-semibold text-[#B83B3B]">
+                    <p className="mt-1 break-words text-[11px] font-semibold text-[#B83B3B]">
                       {job.errorMessage}
                     </p>
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   {job.status === 'published' && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#3B7A57]">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> {job.externalPostId}
+                    <span className="inline-flex min-w-0 items-center gap-1 break-all text-[11px] font-bold text-[#3B7A57]">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> {job.externalPostId}
                     </span>
                   )}
                   {job.status === 'failed' && (

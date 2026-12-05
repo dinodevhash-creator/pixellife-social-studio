@@ -130,12 +130,12 @@ export const ApprovalQueuePanel: React.FC<Props> = ({
 
                   {/* Platform Preview Box */}
                   <div className="rounded border-2 border-[#D9CBB5] bg-[#FFFDF7] p-3">
-                    <div className="mb-2 flex items-center gap-2 text-xs">
-                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[#2B2118] bg-[#D96B27] font-bold text-[#FFFDF7]">
+                    <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[#2B2118] bg-[#D96B27] font-bold text-[#FFFDF7]">
                         {brand.name.charAt(0)}
                       </span>
                       <span className="font-bold text-[#2B2118]">{brand.name}</span>
-                      <span className="text-[#8C7865]">{brand.handle}</span>
+                      <span className="truncate text-[#8C7865]">{brand.handle}</span>
                       <span className="ml-auto text-[11px] font-semibold text-[#685544]">
                         {captionDraft.length}/{meta.maxChars} chars
                       </span>
@@ -236,12 +236,12 @@ export const ApprovalQueuePanel: React.FC<Props> = ({
                   </div>
 
                   {/* Primary Decision Buttons */}
-                  <div className="flex flex-wrap items-center justify-end gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => runBusy(item.id, () => onReject(item.id))}
-                      className="pixel-btn pixel-btn-danger"
+                      className="pixel-btn pixel-btn-danger w-full sm:w-auto"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>Tolak</span>
@@ -251,7 +251,7 @@ export const ApprovalQueuePanel: React.FC<Props> = ({
                       type="button"
                       disabled={isBusy}
                       onClick={() => runBusy(item.id, () => onApprove(item.id))}
-                      className="pixel-btn pixel-btn-sage"
+                      className="pixel-btn pixel-btn-sage w-full sm:w-auto"
                     >
                       <CalendarCheck className="h-3.5 w-3.5" />
                       <span>Approve & Jadwalkan</span>
@@ -261,7 +261,7 @@ export const ApprovalQueuePanel: React.FC<Props> = ({
                       type="button"
                       disabled={isBusy}
                       onClick={() => runBusy(item.id, () => onPublishNow(item.id))}
-                      className="pixel-btn pixel-btn-primary"
+                      className="pixel-btn pixel-btn-primary w-full sm:w-auto"
                     >
                       <Send className="h-3.5 w-3.5" />
                       <span>Publish Sekarang</span>
