@@ -317,6 +317,25 @@ export const api = {
     });
   },
 
+  deleteContent: async (id: string): Promise<{ deleted: boolean; id: string }> => {
+    if (useStandalone) {
+      standaloneEngine.rejectContent(id);
+      return { deleted: true, id };
+    }
+    return request<{ deleted: boolean; id: string }>(`/api/content/${id}`, {
+      method: 'DELETE',
+    });
+  },
+
+  clearScheduledContents: async (): Promise<{ deletedCount: number }> => {
+    if (useStandalone) {
+      return { deletedCount: 0 };
+    }
+    return request<{ deletedCount: number }>('/api/content/scheduled/clear', {
+      method: 'DELETE',
+    });
+  },
+
   simulateInteractions: async (
     contentId?: string,
   ): Promise<{ interactions: InteractionItem[] }> => {

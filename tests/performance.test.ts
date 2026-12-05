@@ -64,5 +64,56 @@ describe('Snapshot & Analytics Performance Optimization', () => {
     );
     expect(res.body.analytics.publishedCount).toBe(initialAnalytics.publishedCount + 40);
     expect(res.body.analytics.scheduledCount).toBe(initialAnalytics.scheduledCount + 20);
+
+    // Delete single content item
+    const delOne = await request(app).delete('/api/content/cnt_perf_100');
+    expect(delOne.status).toBe(200);
+    expect(delOne.body.deleted).toBe(true);
+
+    // Clear all scheduled items in 1 click
+    const clearRes = await request(app).delete('/api/content/scheduled/clear');
+    expect(clearRes.status).toBe(200);
+    expect(clearRes.body.deletedCount).toBeGreaterThanOrEqual(19);
+    expect(repo.getAnalyticsSummary().scheduledCount).toBe(0);
+  });
+
+  it('processes at most 1 due scheduled item per tick and applies +15m backoff on failure', async () => {
+    const { orchestrator, repo } = createStudioApp({ dbPath: ':memory:', stepDelayMs: 0 });
+    repo.clearScheduledContents();
+    // Create 3 past-due YouTube Shorts items in Live mode with distinct timestamps so cnt_due_1 is strictly first
+    const baseMs = Date.now();
+    const pastIsos = [
+      new Date(baseMs - 180_000).toISOString(),
+      new Date(baseMs - 120_000).toISOString(),
+      new Date(baseMs - 60_000).toISOString(),
+    ];
+    repo.updateConnection('youtube_shorts', {
+      mode: 'live',
+      accessToken: 'invalid-test-token',
+    });
+
+    const ids = ['cnt_due_1', 'cnt_due_2', 'cnt_due_3'];
+    for (let i = 0; i < ids.length; i++) {
+      const item = makeHeavyContent(200 + i, 'scheduled');
+      item.id = ids[i];
+      item.platform = 'youtube_shorts';
+      item.scheduledAt = pastIsos[i];
+      repo.createContent(item);
+    }
+
+    // Override generateShortVideo so test runs fast without 15s FFmpeg render and triggers live upload error
+    orchestrator.generateShortVideo = async () => {
+      throw new Error('Simulated YouTube quota error');
+    };
+
+    const published = await orchestrator.publishDueScheduled();
+    expect(published).toHaveLength(0);
+
+    // Only the FIRST due item was attempted & backed off +15m; the other 2 remain untouched for later ticks
+    const first = repo.getContent('cnt_due_1')!;
+    const second = repo.getContent('cnt_due_2')!;
+    expect(new Date(first.scheduledAt!).getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
+    expect(first.revisionNotes).toContain('Simulated YouTube quota error');
+    expect(second.scheduledAt).toBe(pastIsos[1]);
   });
 });

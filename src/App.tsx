@@ -197,8 +197,8 @@ export function App() {
     );
   }
 
-  const pendingCount = state.contents.filter((c) => c.status === 'pending_approval').length;
-  const scheduledCount = state.contents.filter((c) => c.status === 'scheduled').length;
+  const pendingCount = state.analytics.pendingApprovalCount;
+  const scheduledCount = state.analytics.scheduledCount;
   const pendingInboxCount = state.interactions.filter((i) => i.status === 'pending').length;
 
   const tabs: Array<{
@@ -353,8 +353,14 @@ export function App() {
                   showToast('Konten disetujui & masuk kalender tayang!');
                 }}
                 onPublishNow={async (id) => {
-                  await api.publishContent(id);
-                  showToast('Konten berhasil dipublikasikan! Mila mulai memantau komentar.');
+                  try {
+                    await api.publishContent(id);
+                    showToast('Konten berhasil dipublikasikan! Mila mulai memantau komentar.');
+                  } catch (err) {
+                    showToast(
+                      `Gagal publish: ${err instanceof Error ? err.message : 'Terjadi kesalahan.'}`,
+                    );
+                  }
                 }}
                 onRevise={async (id, feedback) => {
                   await api.reviseContent(id, feedback);
@@ -374,13 +380,37 @@ export function App() {
             {activeTab === 'calendar' && (
               <CalendarPanel
                 contents={state.contents}
+                mediaAssets={state.mediaAssets}
+                totalScheduledCount={state.analytics.scheduledCount}
                 onPublishNow={async (id) => {
-                  await api.publishContent(id);
-                  showToast('Konten terjadwal langsung dipublikasikan!');
+                  try {
+                    await api.publishContent(id);
+                    showToast('Konten terjadwal berhasil dipublikasikan!');
+                  } catch (err) {
+                    showToast(
+                      `Gagal publish: ${err instanceof Error ? err.message : 'Terjadi kesalahan.'}`,
+                    );
+                  }
                 }}
                 onReschedule={async (id, scheduledAt) => {
                   await api.updateContent(id, { scheduledAt });
                   showToast('Jadwal publikasi diperbarui.');
+                }}
+                onAttachMedia={async (id, mediaAssetId) => {
+                  await api.updateContent(id, { mediaAssetId });
+                  showToast(
+                    mediaAssetId
+                      ? 'Video MP4 ditautkan ke jadwal publikasi!'
+                      : 'Video MP4 dilepas (akan auto-render saat publish).',
+                  );
+                }}
+                onDelete={async (id) => {
+                  await api.deleteContent(id);
+                  showToast('Jadwal dihapus dari kalender.');
+                }}
+                onClearScheduled={async () => {
+                  const res = await api.clearScheduledContents();
+                  showToast(`Berhasil membersihkan ${res.deletedCount} jadwal dari kalender!`);
                 }}
               />
             )}

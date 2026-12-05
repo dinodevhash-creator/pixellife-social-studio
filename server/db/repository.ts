@@ -334,15 +334,28 @@ export class StudioRepository {
     return next;
   }
 
-  listDueScheduledContents(nowIso: string): ContentItem[] {
+  listDueScheduledContents(nowIso: string, limit = 5): ContentItem[] {
     const rows = this.db
       .prepare(
         `SELECT * FROM content_items
          WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at <= ?
-         ORDER BY scheduled_at ASC`,
+         ORDER BY scheduled_at ASC
+         LIMIT ?`,
       )
-      .all(nowIso) as Array<Record<string, unknown>>;
+      .all(nowIso, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapContentRow(r));
+  }
+
+  deleteContent(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM content_items WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  clearScheduledContents(): number {
+    const res = this.db
+      .prepare("DELETE FROM content_items WHERE status = 'scheduled'")
+      .run();
+    return Number(res.changes);
   }
 
   // Media Assets

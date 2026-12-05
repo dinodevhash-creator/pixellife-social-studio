@@ -29,11 +29,13 @@ export class StudioScheduler {
       // 2. Publish due scheduled posts automatically via Raka
       await this.orchestrator.publishDueScheduled();
 
-      // 3. Run Autopilot cycle if enabled and interval elapsed
+      // 3. Run Autopilot cycle if enabled, interval elapsed, and scheduled queue isn't already full
       const brand = this.orchestrator.repo.getBrand();
+      const summary = this.orchestrator.repo.getAnalyticsSummary();
       const intervalMs = Math.max(1, brand.autopilotIntervalMin) * 60_000;
       if (
         brand.autopilotEnabled &&
+        summary.scheduledCount < 10 &&
         !this.orchestrator.isPipelineRunning() &&
         Date.now() - this.lastAutopilotRunAt >= intervalMs
       ) {

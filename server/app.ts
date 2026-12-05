@@ -967,6 +967,29 @@ export function createStudioApp(opts?: {
     res.json(repo.listContents());
   });
 
+  app.delete('/api/content/scheduled/clear', (_req, res) => {
+    const deletedCount = repo.clearScheduledContents();
+    repo.addLog(
+      null,
+      'Raka',
+      'info',
+      'scheduled_cleared',
+      `Membersihkan ${deletedCount} jadwal publikasi lama dari kalender.`,
+    );
+    orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+    res.json({ deletedCount });
+  });
+
+  app.delete('/api/content/:id', (req, res) => {
+    const removed = repo.deleteContent(req.params.id);
+    if (!removed) {
+      res.status(404).json({ error: 'Konten tidak ditemukan.' });
+      return;
+    }
+    orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+    res.json({ deleted: true, id: req.params.id });
+  });
+
   app.patch('/api/content/:id', (req, res) => {
     const existing = repo.getContent(req.params.id);
     if (!existing) {

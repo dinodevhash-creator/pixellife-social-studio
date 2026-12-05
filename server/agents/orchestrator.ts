@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   PLATFORM_META,
@@ -35,6 +36,7 @@ export interface OrchestratorOptions {
 
 export class StudioOrchestrator extends EventEmitter {
   private pipelineRunning = false;
+  private duePublishRunning = false;
   private ffmpegAvailable = false;
   private readonly stepDelayMs: number;
   public readonly mediaDir: string;
@@ -767,10 +769,10 @@ export class StudioOrchestrator extends EventEmitter {
     const connection = this.repo.getConnection(existing.platform);
     const secrets = this.repo.getConnectionSecrets(existing.platform);
     const adapter = this.adapters.get(existing.platform);
-    const mediaAsset = existing.mediaAssetId
+    let mediaAsset = existing.mediaAssetId
       ? this.repo.getMediaAsset(existing.mediaAssetId) ?? null
       : null;
-    const mediaFilePath = mediaAsset ? path.join(this.mediaDir, mediaAsset.filename) : null;
+    let mediaFilePath = mediaAsset ? path.join(this.mediaDir, mediaAsset.filename) : null;
     const publicBaseUrl =
       this.repo.getSetting('public_base_url') ?? process.env.PUBLIC_BASE_URL ?? '';
 
@@ -812,6 +814,36 @@ export class StudioOrchestrator extends EventEmitter {
     );
 
     try {
+      // Auto-render 9:16 MP4 short when publishing Live to video-only platforms without an attached MP4
+      const needsVideoForLive =
+        connection.mode === 'live' &&
+        (existing.platform === 'youtube_shorts' || existing.platform === 'tiktok');
+      const hasValidVideoFile = Boolean(mediaFilePath && fs.existsSync(mediaFilePath));
+
+      if (needsVideoForLive && !hasValidVideoFile) {
+        const ffmpegReady = await this.ensureFfmpegStatus();
+        if (ffmpegReady) {
+          this.logAndEmit(
+            raka,
+            'info',
+            'auto_render_short',
+            `Konten "${existing.topic}" belum memiliki MP4 — Sora otomatis merender video 9:16 sebelum upload ke ${connection.displayName}...`,
+          );
+          const generated = await this.generateShortVideo({
+            contentId: existing.id,
+            topic: existing.topic,
+            includeVoiceover: true,
+          });
+          mediaAsset = generated.asset;
+          mediaFilePath = path.join(this.mediaDir, mediaAsset.filename);
+          job = this.repo.updatePublishJob(job.id, {
+            mediaAssetId: mediaAsset.id,
+            progressPct: 20,
+          });
+          this.emitEvent('job_update', job);
+        }
+      }
+
       let effectiveToken = secrets.accessToken;
       if (
         existing.platform === 'youtube_shorts' &&
@@ -878,6 +910,7 @@ export class StudioOrchestrator extends EventEmitter {
         publishedAt: result.publishedAt,
         externalPostId: result.externalPostId,
         publishMode: result.mode,
+        revisionNotes: null,
       });
 
       this.moveAndWork(
@@ -902,6 +935,10 @@ export class StudioOrchestrator extends EventEmitter {
         errorMessage: msg,
       });
       this.emitEvent('job_update', job);
+      const noted = this.repo.updateContent(contentId, {
+        revisionNotes: `Gagal publish: ${msg}`,
+      });
+      this.emitEvent('content_update', noted);
       this.logAndEmit(
         raka,
         'error',
@@ -925,22 +962,37 @@ export class StudioOrchestrator extends EventEmitter {
   }
 
   async publishDueScheduled(): Promise<ContentItem[]> {
-    const due = this.repo.listDueScheduledContents(new Date().toISOString());
-    const published: ContentItem[] = [];
-    for (const item of due) {
-      try {
-        const res = await this.publishContentNow(item.id);
-        published.push(res);
-      } catch (err) {
-        this.logAndEmit(
-          null,
-          'error',
-          'publish_failed',
-          `Gagal mempublikasikan ${item.id}: ${err instanceof Error ? err.message : String(err)}`,
-        );
+    if (this.duePublishRunning) return [];
+    this.duePublishRunning = true;
+    try {
+      // Process at most 1 due item per 10s tick to prevent CPU/API storms on Fly.io
+      const due = this.repo.listDueScheduledContents(new Date().toISOString(), 1);
+      const published: ContentItem[] = [];
+      for (const item of due) {
+        try {
+          const res = await this.publishContentNow(item.id);
+          published.push(res);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // Backoff +15 minutes so failing items never hammer APIs every 10 seconds
+          const nextAttempt = new Date(Date.now() + 15 * 60_000).toISOString();
+          const backedOff = this.repo.updateContent(item.id, {
+            scheduledAt: nextAttempt,
+            revisionNotes: `Gagal auto-publish (coba lagi 15m): ${msg}`,
+          });
+          this.emitEvent('content_update', backedOff);
+          this.logAndEmit(
+            null,
+            'error',
+            'publish_failed',
+            `Gagal mempublikasikan ${item.id} (dijadwalkan ulang +15m): ${msg}`,
+          );
+        }
       }
+      return published;
+    } finally {
+      this.duePublishRunning = false;
     }
-    return published;
   }
 
   async simulateIncomingEngagementForPost(contentId?: string): Promise<InteractionItem[]> {
