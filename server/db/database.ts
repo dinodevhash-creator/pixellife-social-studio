@@ -182,6 +182,15 @@ function migrate(db: DatabaseSync): void {
   if (!cols.some((c) => c.name === 'media_asset_id')) {
     db.exec('ALTER TABLE content_items ADD COLUMN media_asset_id TEXT;');
   }
+
+  // Performance indexes for fast snapshots & analytics counts
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_content_items_created ON content_items(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_content_items_status_created ON content_items(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_interactions_status ON interactions(status);
+    CREATE INDEX IF NOT EXISTS idx_activity_logs_created ON activity_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_publish_jobs_created ON publish_jobs(created_at DESC);
+  `);
 }
 
 function seedDefaults(db: DatabaseSync): void {

@@ -86,11 +86,13 @@ export const FeedAndInboxPanel: React.FC<Props> = ({
                 </div>
 
                 <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-12">
-                  <div
-                    className="pixel-svg-preview overflow-hidden rounded border-2 border-[#2B2118] sm:col-span-5"
-                    dangerouslySetInnerHTML={{ __html: item.visualSvg }}
-                  />
-                  <div className="min-w-0 sm:col-span-7">
+                  {item.visualSvg && (
+                    <div
+                      className="pixel-svg-preview overflow-hidden rounded border-2 border-[#2B2118] sm:col-span-5"
+                      dangerouslySetInnerHTML={{ __html: item.visualSvg }}
+                    />
+                  )}
+                  <div className={`min-w-0 ${item.visualSvg ? 'sm:col-span-7' : 'sm:col-span-12'}`}>
                     <p className="break-words whitespace-pre-line text-xs leading-relaxed text-[#2B2118]">
                       {item.caption}
                     </p>

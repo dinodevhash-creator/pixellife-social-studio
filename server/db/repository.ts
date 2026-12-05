@@ -211,11 +211,37 @@ export class StudioRepository {
     return next;
   }
 
-  listContents(): ContentItem[] {
-    const rows = this.db
-      .prepare('SELECT * FROM content_items ORDER BY created_at DESC')
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapContentRow(r));
+  listContents(opts?: { limit?: number; includeSvgLimit?: number }): ContentItem[] {
+    const rows =
+      opts?.limit && opts.limit > 0
+        ? (this.db
+            .prepare('SELECT * FROM content_items ORDER BY created_at DESC LIMIT ?')
+            .all(opts.limit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare('SELECT * FROM content_items ORDER BY created_at DESC')
+            .all() as Array<Record<string, unknown>>);
+
+    const svgBudget = opts?.includeSvgLimit;
+    if (svgBudget === undefined) {
+      return rows.map((r) => this.mapContentRow(r));
+    }
+
+    let pendingSvgCount = 0;
+    let publishedSvgCount = 0;
+    return rows.map((r) => {
+      const item = this.mapContentRow(r);
+      if (item.status === 'pending_approval') {
+        pendingSvgCount += 1;
+        if (pendingSvgCount > svgBudget) item.visualSvg = '';
+      } else if (item.status === 'published') {
+        publishedSvgCount += 1;
+        if (publishedSvgCount > svgBudget) item.visualSvg = '';
+      } else {
+        // Scheduled / rejected / draft items don't render SVG cards in Calendar or Queue
+        item.visualSvg = '';
+      }
+      return item;
+    });
   }
 
   getContent(id: string): ContentItem | undefined {
@@ -696,8 +722,15 @@ export class StudioRepository {
     const snapshots = this.db
       .prepare('SELECT * FROM analytics_snapshots')
       .all() as Array<Record<string, unknown>>;
-    const contents = this.listContents();
-    const interactions = this.listInteractions();
+
+    const statusRows = this.db
+      .prepare('SELECT status, COUNT(*) AS cnt FROM content_items GROUP BY status')
+      .all() as Array<{ status: string; cnt: number }>;
+    const statusCounts = new Map(statusRows.map((r) => [r.status, Number(r.cnt)]));
+
+    const repliedRow = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM interactions WHERE status = 'replied'")
+      .get() as { cnt: number } | undefined;
 
     let totalImpressions = 0;
     let totalLikes = 0;
@@ -756,10 +789,10 @@ export class StudioRepository {
       totalSaves,
       avgEngagementRate:
         snapshots.length > 0 ? Number((erSum / snapshots.length).toFixed(2)) : 0,
-      publishedCount: contents.filter((c) => c.status === 'published').length,
-      scheduledCount: contents.filter((c) => c.status === 'scheduled').length,
-      pendingApprovalCount: contents.filter((c) => c.status === 'pending_approval').length,
-      repliedCount: interactions.filter((i) => i.status === 'replied').length,
+      publishedCount: statusCounts.get('published') ?? 0,
+      scheduledCount: statusCounts.get('scheduled') ?? 0,
+      pendingApprovalCount: statusCounts.get('pending_approval') ?? 0,
+      repliedCount: Number(repliedRow?.cnt ?? 0),
       byPlatform,
       latestInsight,
     };

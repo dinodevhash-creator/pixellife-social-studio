@@ -402,7 +402,7 @@ export const api = {
     }
 
     let fallbackUnsub: (() => void) | null = null;
-    const es = new EventSource('/api/events');
+    const es = new EventSource('/api/events?skipInitial=1');
     es.onmessage = (msg) => {
       try {
         const parsed = JSON.parse(msg.data) as StudioEvent;

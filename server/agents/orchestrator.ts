@@ -54,8 +54,16 @@ export class StudioOrchestrator extends EventEmitter {
   }
 
   async ensureFfmpegStatus(): Promise<boolean> {
+    if (this.ffmpegAvailable) return true;
     this.ffmpegAvailable = await checkFfmpegAvailable();
     return this.ffmpegAvailable;
+  }
+
+  triggerFfmpegCheckInBackground(): void {
+    if (this.ffmpegAvailable) return;
+    void checkFfmpegAvailable().then((ok) => {
+      this.ffmpegAvailable = ok;
+    });
   }
 
   isPipelineRunning(): boolean {
@@ -82,7 +90,7 @@ export class StudioOrchestrator extends EventEmitter {
     return {
       brand: this.repo.getBrand(),
       agents: this.repo.listAgents(),
-      contents: this.repo.listContents(),
+      contents: this.repo.listContents({ limit: 45, includeSvgLimit: 10 }),
       connections: this.repo.listConnections(),
       interactions: this.repo.listInteractions(),
       analytics: this.repo.getAnalyticsSummary(),

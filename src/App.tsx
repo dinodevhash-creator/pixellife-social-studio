@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   BarChart3,
   Calendar,
@@ -20,16 +20,29 @@ import type {
   StudioStateSnapshot,
 } from '../shared/types';
 import { AgentRosterBar } from './components/AgentRosterBar';
-import { AnalyticsPanel } from './components/AnalyticsPanel';
-import { ApprovalQueuePanel } from './components/ApprovalQueuePanel';
-import { CalendarPanel } from './components/CalendarPanel';
-import { FeedAndInboxPanel } from './components/FeedAndInboxPanel';
 import { MissionControlPanel } from './components/MissionControlPanel';
-import { SettingsPanel } from './components/SettingsPanel';
 import { TopHud } from './components/TopHud';
-import { VideoStudioPanel } from './components/VideoStudioPanel';
 import { PixelStudioCanvas } from './game/PixelStudioCanvas';
 import { api } from './lib/api';
+
+const VideoStudioPanel = lazy(() =>
+  import('./components/VideoStudioPanel').then((m) => ({ default: m.VideoStudioPanel })),
+);
+const ApprovalQueuePanel = lazy(() =>
+  import('./components/ApprovalQueuePanel').then((m) => ({ default: m.ApprovalQueuePanel })),
+);
+const CalendarPanel = lazy(() =>
+  import('./components/CalendarPanel').then((m) => ({ default: m.CalendarPanel })),
+);
+const FeedAndInboxPanel = lazy(() =>
+  import('./components/FeedAndInboxPanel').then((m) => ({ default: m.FeedAndInboxPanel })),
+);
+const AnalyticsPanel = lazy(() =>
+  import('./components/AnalyticsPanel').then((m) => ({ default: m.AnalyticsPanel })),
+);
+const SettingsPanel = lazy(() =>
+  import('./components/SettingsPanel').then((m) => ({ default: m.SettingsPanel })),
+);
 
 type TabId = 'mission' | 'video' | 'approval' | 'calendar' | 'feed' | 'analytics' | 'settings';
 
@@ -297,122 +310,130 @@ export function App() {
         </nav>
 
         <main>
-          {activeTab === 'mission' && (
-            <MissionControlPanel
-              brand={state.brand}
-              logs={state.logs}
-              pipelineRunning={state.pipelineRunning}
-              onSaveBrand={async (patch: Partial<BrandProfile>) => {
-                await api.updateBrand(patch);
-                showToast('Profil brand berhasil diperbarui.');
-              }}
-              onRunCustomCycle={async (platforms, topicHint) => {
-                await handleRunCycle(platforms, topicHint || undefined);
-              }}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="pixel-panel p-6 text-center text-xs font-bold text-[#685544]">
+                Memuat panel...
+              </div>
+            }
+          >
+            {activeTab === 'mission' && (
+              <MissionControlPanel
+                brand={state.brand}
+                logs={state.logs}
+                pipelineRunning={state.pipelineRunning}
+                onSaveBrand={async (patch: Partial<BrandProfile>) => {
+                  await api.updateBrand(patch);
+                  showToast('Profil brand berhasil diperbarui.');
+                }}
+                onRunCustomCycle={async (platforms, topicHint) => {
+                  await handleRunCycle(platforms, topicHint || undefined);
+                }}
+              />
+            )}
 
-          {activeTab === 'video' && (
-            <VideoStudioPanel
-              brand={state.brand}
-              ai={state.ai}
-              contents={state.contents}
-              connections={state.connections}
-              mediaAssets={state.mediaAssets}
-              publishJobs={state.publishJobs}
-              onNotify={showToast}
-            />
-          )}
+            {activeTab === 'video' && (
+              <VideoStudioPanel
+                brand={state.brand}
+                ai={state.ai}
+                contents={state.contents}
+                connections={state.connections}
+                mediaAssets={state.mediaAssets}
+                publishJobs={state.publishJobs}
+                onNotify={showToast}
+              />
+            )}
 
-          {activeTab === 'approval' && (
-            <ApprovalQueuePanel
-              brand={state.brand}
-              contents={state.contents}
-              onApprove={async (id, scheduledAt) => {
-                await api.approveContent(id, scheduledAt);
-                showToast('Konten disetujui & masuk kalender tayang!');
-              }}
-              onPublishNow={async (id) => {
-                await api.publishContent(id);
-                showToast('Konten berhasil dipublikasikan! Mila mulai memantau komentar.');
-              }}
-              onRevise={async (id, feedback) => {
-                await api.reviseContent(id, feedback);
-                showToast('Bima & Sora selesai merevisi konten sesuai catatan Anda.');
-              }}
-              onReject={async (id) => {
-                await api.rejectContent(id);
-                showToast('Draft konten ditolak.');
-              }}
-              onUpdateCaption={async (id, caption) => {
-                await api.updateContent(id, { caption });
-                showToast('Perubahan caption tersimpan.');
-              }}
-            />
-          )}
+            {activeTab === 'approval' && (
+              <ApprovalQueuePanel
+                brand={state.brand}
+                contents={state.contents}
+                onApprove={async (id, scheduledAt) => {
+                  await api.approveContent(id, scheduledAt);
+                  showToast('Konten disetujui & masuk kalender tayang!');
+                }}
+                onPublishNow={async (id) => {
+                  await api.publishContent(id);
+                  showToast('Konten berhasil dipublikasikan! Mila mulai memantau komentar.');
+                }}
+                onRevise={async (id, feedback) => {
+                  await api.reviseContent(id, feedback);
+                  showToast('Bima & Sora selesai merevisi konten sesuai catatan Anda.');
+                }}
+                onReject={async (id) => {
+                  await api.rejectContent(id);
+                  showToast('Draft konten ditolak.');
+                }}
+                onUpdateCaption={async (id, caption) => {
+                  await api.updateContent(id, { caption });
+                  showToast('Perubahan caption tersimpan.');
+                }}
+              />
+            )}
 
-          {activeTab === 'calendar' && (
-            <CalendarPanel
-              contents={state.contents}
-              onPublishNow={async (id) => {
-                await api.publishContent(id);
-                showToast('Konten terjadwal langsung dipublikasikan!');
-              }}
-              onReschedule={async (id, scheduledAt) => {
-                await api.updateContent(id, { scheduledAt });
-                showToast('Jadwal publikasi diperbarui.');
-              }}
-            />
-          )}
+            {activeTab === 'calendar' && (
+              <CalendarPanel
+                contents={state.contents}
+                onPublishNow={async (id) => {
+                  await api.publishContent(id);
+                  showToast('Konten terjadwal langsung dipublikasikan!');
+                }}
+                onReschedule={async (id, scheduledAt) => {
+                  await api.updateContent(id, { scheduledAt });
+                  showToast('Jadwal publikasi diperbarui.');
+                }}
+              />
+            )}
 
-          {activeTab === 'feed' && (
-            <FeedAndInboxPanel
-              brand={state.brand}
-              contents={state.contents}
-              interactions={state.interactions}
-              onSimulateComments={async (contentId) => {
-                const res = await api.simulateInteractions(contentId);
-                showToast(
-                  `${res.interactions.length} interaksi audiens baru diterima & diproses oleh Mila!`,
-                );
-              }}
-              onReply={async (id, customText) => {
-                await api.replyInteraction(id, customText);
-                showToast('Balasan komentar berhasil dikirim!');
-              }}
-            />
-          )}
+            {activeTab === 'feed' && (
+              <FeedAndInboxPanel
+                brand={state.brand}
+                contents={state.contents}
+                interactions={state.interactions}
+                onSimulateComments={async (contentId) => {
+                  const res = await api.simulateInteractions(contentId);
+                  showToast(
+                    `${res.interactions.length} interaksi audiens baru diterima & diproses oleh Mila!`,
+                  );
+                }}
+                onReply={async (id, customText) => {
+                  await api.replyInteraction(id, customText);
+                  showToast('Balasan komentar berhasil dikirim!');
+                }}
+              />
+            )}
 
-          {activeTab === 'analytics' && (
-            <AnalyticsPanel
-              analytics={state.analytics}
-              onGenerateInsight={async () => {
-                await api.generateAnalyticsInsight();
-                showToast('Mila selesai menyusun laporan insight terbaru!');
-              }}
-            />
-          )}
+            {activeTab === 'analytics' && (
+              <AnalyticsPanel
+                analytics={state.analytics}
+                onGenerateInsight={async () => {
+                  await api.generateAnalyticsInsight();
+                  showToast('Mila selesai menyusun laporan insight terbaru!');
+                }}
+              />
+            )}
 
-          {activeTab === 'settings' && (
-            <SettingsPanel
-              brand={state.brand}
-              ai={state.ai}
-              connections={state.connections}
-              onSaveAISettings={async (patch) => {
-                await api.updateAISettings(patch);
-                showToast('Pengaturan AI, Video & Server disimpan.');
-              }}
-              onUpdateConnection={async (platform, patch) => {
-                await api.updateConnection(platform, patch);
-                showToast(`Adapter ${platform.toUpperCase()} diperbarui.`);
-              }}
-              onApplyHandleToBrand={async (handle) => {
-                await api.updateBrand({ handle });
-                showToast(`Handle Brand Profile diperbarui menjadi ${handle}!`);
-              }}
-              onNotify={showToast}
-            />
-          )}
+            {activeTab === 'settings' && (
+              <SettingsPanel
+                brand={state.brand}
+                ai={state.ai}
+                connections={state.connections}
+                onSaveAISettings={async (patch) => {
+                  await api.updateAISettings(patch);
+                  showToast('Pengaturan AI, Video & Server disimpan.');
+                }}
+                onUpdateConnection={async (platform, patch) => {
+                  await api.updateConnection(platform, patch);
+                  showToast(`Adapter ${platform.toUpperCase()} diperbarui.`);
+                }}
+                onApplyHandleToBrand={async (handle) => {
+                  await api.updateBrand({ handle });
+                  showToast(`Handle Brand Profile diperbarui menjadi ${handle}!`);
+                }}
+                onNotify={showToast}
+              />
+            )}
+          </Suspense>
         </main>
 
         {/* Always-visible official legal footer (required by TikTok Developer Portal App Review) */}

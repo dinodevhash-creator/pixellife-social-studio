@@ -244,15 +244,16 @@ export function createStudioApp(opts?: {
     });
   });
 
-  // Full snapshot
-  app.get('/api/state', async (_req, res) => {
-    await orchestrator.ensureFfmpegStatus();
+  // Full snapshot (non-blocking FFmpeg check + bounded payload)
+  app.get('/api/state', (_req, res) => {
+    orchestrator.triggerFfmpegCheckInBackground();
+    res.setHeader('Cache-Control', 'no-store');
     res.json(orchestrator.getSnapshot());
   });
 
   // Real-time SSE stream
-  app.get('/api/events', async (req: Request, res: Response) => {
-    await orchestrator.ensureFfmpegStatus();
+  app.get('/api/events', (req: Request, res: Response) => {
+    orchestrator.triggerFfmpegCheckInBackground();
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
@@ -262,11 +263,15 @@ export function createStudioApp(opts?: {
       res.write(`data: ${JSON.stringify(evt)}\n\n`);
     };
 
-    send({
-      type: 'state_sync',
-      payload: orchestrator.getSnapshot(),
-      timestamp: new Date().toISOString(),
-    });
+    if (req.query.skipInitial !== '1') {
+      send({
+        type: 'state_sync',
+        payload: orchestrator.getSnapshot(),
+        timestamp: new Date().toISOString(),
+      });
+    } else {
+      res.write(': connected\n\n');
+    }
 
     const listener = (evt: StudioEvent) => send(evt);
     orchestrator.on('studio_event', listener);
@@ -1166,12 +1171,26 @@ export function createStudioApp(opts?: {
     next();
   });
 
-  // Serve built frontend in production
+  // Serve built frontend in production with smart HTTP caching
   const distDir = path.resolve(process.cwd(), 'dist');
   if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (normalized.includes('/icons/') || normalized.includes('/demo/')) {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          } else if (normalized.endsWith('/index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) return next();
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
