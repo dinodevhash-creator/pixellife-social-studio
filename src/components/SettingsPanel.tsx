@@ -1,15 +1,18 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Copy,
   Download,
   ExternalLink,
   Globe,
+  HardDrive,
   KeyRound,
   Plug,
   RefreshCw,
   Save,
   Settings2,
+  ShieldCheck,
   Sliders,
   UserCheck,
 } from 'lucide-react';
@@ -17,6 +20,7 @@ import {
   PLATFORM_META,
   type AISettingsStatus,
   type BrandProfile,
+  type GoogleAuthStatus,
   type PlatformConnection,
   type PlatformId,
   type PublishMode,
@@ -28,6 +32,9 @@ interface Props {
   brand: BrandProfile;
   ai: AISettingsStatus;
   connections: PlatformConnection[];
+  googleAuth?: GoogleAuthStatus | null;
+  googleAuthLoading?: boolean;
+  onRefreshGoogleAuth?: () => Promise<void>;
   onSaveAISettings: (patch: {
     geminiApiKey?: string;
     model?: string;
@@ -56,6 +63,9 @@ export const SettingsPanel: React.FC<Props> = ({
   brand,
   ai,
   connections,
+  googleAuth: sharedGoogleAuth,
+  googleAuthLoading: sharedGoogleAuthLoading,
+  onRefreshGoogleAuth,
   onSaveAISettings,
   onUpdateConnection,
   onApplyHandleToBrand,
@@ -82,6 +92,35 @@ export const SettingsPanel: React.FC<Props> = ({
   const [oauthClientSecrets, setOauthClientSecrets] = useState<Record<string, string>>({});
   const [oauthErrors, setOauthErrors] = useState<Record<string, string>>({});
   const [copiedUriFor, setCopiedUriFor] = useState<string | null>(null);
+
+  // Unified Google Auth (Drive & YouTube) live status
+  const [localGoogleAuth, setLocalGoogleAuth] = useState<GoogleAuthStatus | null>(null);
+  const [localGoogleAuthLoading, setLocalGoogleAuthLoading] = useState(false);
+
+  const googleAuth = sharedGoogleAuth ?? localGoogleAuth;
+  const googleAuthLoading = sharedGoogleAuthLoading ?? localGoogleAuthLoading;
+
+  const refreshGoogleAuth = useCallback(async () => {
+    if (onRefreshGoogleAuth) {
+      await onRefreshGoogleAuth();
+      return;
+    }
+    setLocalGoogleAuthLoading(true);
+    try {
+      const status = await api.getGoogleAuthStatus('settings');
+      setLocalGoogleAuth(status);
+    } catch {
+      // ignore transient error
+    } finally {
+      setLocalGoogleAuthLoading(false);
+    }
+  }, [onRefreshGoogleAuth]);
+
+  useEffect(() => {
+    if (!sharedGoogleAuth) {
+      void refreshGoogleAuth();
+    }
+  }, [sharedGoogleAuth, refreshGoogleAuth]);
 
   const handleSaveAI = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -347,8 +386,141 @@ export const SettingsPanel: React.FC<Props> = ({
       />
       </div>
 
-      {/* Modular Social & Video Platform Adapters */}
-      <div className="pixel-panel p-4 lg:col-span-7">
+      {/* Right Column: Dedicated Google Auth Card + Modular Social & Video Platform Adapters */}
+      <div className="space-y-4 lg:col-span-7">
+        {/* Dedicated Google Auth Card (Google Drive & YouTube Shorts) */}
+        <div id="card-google-auth" className="pixel-panel border-[#2B2118] bg-[#FFFDF7] p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b-2 border-[#E5D7C0] pb-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <HardDrive className="h-4 w-4 shrink-0 text-[#3B7A57]" />
+              <div className="min-w-0">
+                <h2 className="font-pixel text-sm font-bold text-[#2B2118]">
+                  Google Auth (Google Drive &amp; YouTube Shorts)
+                </h2>
+                <p className="text-xs text-[#685544]">
+                  1 kali login Google mengaktifkan upload <strong>YouTube Shorts</strong> sekaligus
+                  impor file &amp; folder <strong>Google Drive</strong> di Produksi 1-Klik.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={googleAuthLoading}
+              onClick={() => void refreshGoogleAuth()}
+              className="pixel-btn pixel-btn-neutral py-1 text-[11px]"
+            >
+              <RefreshCw className={`h-3 w-3 ${googleAuthLoading ? 'animate-spin' : ''}`} />
+              <span>Cek Status</span>
+            </button>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] p-2.5 text-xs">
+              <div className="text-[11px] font-bold text-[#685544]">YouTube Shorts OAuth</div>
+              <div
+                className={`mt-0.5 font-bold ${
+                  googleAuth?.hasToken ? 'text-[#3B7A57]' : 'text-[#D96B27]'
+                }`}
+              >
+                {googleAuth?.hasToken
+                  ? `Terhubung${googleAuth.youtubeHandle ? ` (${googleAuth.youtubeHandle})` : ''}`
+                  : 'Belum Login'}
+              </div>
+            </div>
+
+            <div className="rounded border-2 border-[#D9CBB5] bg-[#F7F0E3] p-2.5 text-xs">
+              <div className="text-[11px] font-bold text-[#685544]">Izin Google Drive (drive.readonly)</div>
+              <div
+                className={`mt-0.5 flex items-center gap-1 font-bold ${
+                  googleAuth?.driveConnected
+                    ? 'text-[#3B7A57]'
+                    : googleAuth?.apiDisabled
+                      ? 'text-[#B83B3B]'
+                      : 'text-[#D96B27]'
+                }`}
+              >
+                {googleAuth?.driveConnected ? (
+                  <>
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      Aktif{googleAuth.accountEmail ? ` (${googleAuth.accountEmail})` : ''}
+                    </span>
+                  </>
+                ) : googleAuth?.apiDisabled ? (
+                  <>
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>Google Drive API Belum Aktif di GCP</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {googleAuth?.hasToken
+                        ? 'Perlu Login Ulang (Izin Drive)'
+                        : 'Belum Terhubung'}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {googleAuth?.error && !googleAuth.driveConnected && (
+            <div className="mt-2.5 rounded border border-[#D96B27] bg-[#FFF4E5] px-3 py-2 text-[11px] font-semibold text-[#7C3A12]">
+              {googleAuth.error}
+            </div>
+          )}
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              id="btn-settings-google-auth"
+              type="button"
+              disabled={oauthLoading === 'youtube_shorts'}
+              onClick={() => void handleOAuthConnect('youtube_shorts')}
+              className="pixel-btn pixel-btn-primary w-full py-1.5 text-xs sm:w-auto"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>
+                {oauthLoading === 'youtube_shorts'
+                  ? 'Membuka Google...'
+                  : googleAuth?.driveConnected
+                    ? 'Login Ulang / Ganti Akun Google'
+                    : googleAuth?.oauthConfigured
+                      ? 'Hubungkan Google Auth (Drive & YouTube)'
+                      : 'Setup & Hubungkan Google Auth'}
+              </span>
+            </button>
+
+            {googleAuth?.apiDisabled && googleAuth.apiEnableUrl && (
+              <a
+                href={googleAuth.apiEnableUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="pixel-btn pixel-btn-sage w-full py-1.5 text-xs sm:w-auto"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Aktifkan Google Drive API di GCP</span>
+              </a>
+            )}
+
+            <button
+              type="button"
+              onClick={() =>
+                setOauthSetupOpen((prev) => ({
+                  ...prev,
+                  youtube_shorts: !prev.youtube_shorts,
+                }))
+              }
+              className="pixel-btn pixel-btn-neutral w-full py-1.5 text-xs sm:w-auto"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              <span>Atur Client ID / Secret</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Modular Social & Video Platform Adapters */}
+        <div className="pixel-panel p-4">
         <div className="flex items-center gap-2 border-b-2 border-[#E5D7C0] pb-2.5">
           <Plug className="h-4 w-4 text-[#1E5F8A]" />
           <div>
@@ -356,7 +528,7 @@ export const SettingsPanel: React.FC<Props> = ({
               Multi-Platform Video & Social Adapters ({connections.length})
             </h2>
             <p className="text-xs text-[#685544]">
-              Default berjalan di Mode Simulasi. Klik <strong>Connect OAuth</strong> (YouTube /
+              Default berjalan di Mode Simulasi. Klik <strong>Connect OAuth</strong> (Google /
               TikTok) atau masukkan Access Token lalu pilih <strong>Live API Mode</strong>.
             </p>
           </div>
@@ -433,7 +605,9 @@ export const SettingsPanel: React.FC<Props> = ({
                             {isOAuthBusy
                               ? 'Menghubungkan...'
                               : conn.oauthConfigured
-                                ? 'Connect OAuth'
+                                ? conn.platform === 'youtube_shorts'
+                                  ? 'Google Auth (YT + Drive)'
+                                  : 'Connect OAuth'
                                 : 'Setup & Connect OAuth'}
                           </span>
                         </button>
@@ -514,7 +688,8 @@ export const SettingsPanel: React.FC<Props> = ({
                       <ol className="list-decimal space-y-0.5 pl-4 text-[11px] text-[#4F3F32]">
                         <li>
                           Buka <strong>Google Cloud Console</strong> → aktifkan{' '}
-                          <strong>YouTube Data API v3</strong>.
+                          <strong>YouTube Data API v3</strong> &amp;{' '}
+                          <strong>Google Drive API</strong>.
                         </li>
                         <li>
                           Buat <strong>OAuth Client ID (Web Application)</strong> lalu tempel{' '}
@@ -713,6 +888,7 @@ export const SettingsPanel: React.FC<Props> = ({
               </div>
             );
           })}
+        </div>
         </div>
       </div>
     </div>

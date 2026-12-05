@@ -3,6 +3,7 @@ import type {
   AgentState,
   BrandProfile,
   ContentItem,
+  GoogleAuthStatus,
   InteractionItem,
   MediaAsset,
   PlatformConnection,
@@ -324,8 +325,32 @@ export const api = {
     return request('/api/tiktok/creator-info');
   },
 
+  getGoogleAuthStatus: async (
+    returnTo?: 'mission' | 'video' | 'settings',
+  ): Promise<GoogleAuthStatus> => {
+    if (useStandalone) {
+      return {
+        oauthConfigured: false,
+        hasToken: false,
+        driveConnected: false,
+        needsDriveScope: true,
+        apiDisabled: false,
+        apiEnableUrl: null,
+        accountEmail: null,
+        accountName: null,
+        youtubeHandle: null,
+        authorizeUrl: null,
+        redirectUri: null,
+        error: 'Google Auth (Drive & YouTube) hanya aktif di Full-Stack Server (Fly.io / lokal).',
+      };
+    }
+    const qs = returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : '';
+    return request<GoogleAuthStatus>(`/api/oauth/google/status${qs}`);
+  },
+
   getOAuthStart: async (
-    platform: PlatformId,
+    platform: PlatformId | 'google',
+    returnTo?: 'mission' | 'video' | 'settings',
   ): Promise<{
     configured: boolean;
     authorizeUrl: string | null;
@@ -340,7 +365,8 @@ export const api = {
         missingEnv: ['FULL_STACK_SERVER'],
       };
     }
-    return request(`/api/oauth/${platform}/start`);
+    const qs = returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : '';
+    return request(`/api/oauth/${platform}/start${qs}`);
   },
 
   updateContent: async (id: string, patch: Partial<ContentItem>): Promise<ContentItem> => {

@@ -32,10 +32,19 @@ export function resolveOAuthCreds(
   return { clientId: '', clientSecret: '' };
 }
 
+export type OAuthReturnTab = 'mission' | 'video' | 'settings';
+
+export function parseOAuthReturnTab(state: string | undefined): OAuthReturnTab | null {
+  if (!state) return null;
+  const match = state.match(/return_(mission|video|settings)/);
+  return (match?.[1] as OAuthReturnTab | undefined) ?? null;
+}
+
 export function buildOAuthStartUrl(
   platform: PlatformId,
   baseUrl: string,
   dbCreds?: OAuthClientCreds,
+  opts?: { returnTo?: OAuthReturnTab },
 ): OAuthStartInfo {
   const cleanBase = baseUrl.replace(/\/$/, '');
 
@@ -59,6 +68,9 @@ export function buildOAuthStartUrl(
       access_type: 'offline',
       prompt: 'consent',
     });
+    if (opts?.returnTo) {
+      params.set('state', `pixellife_return_${opts.returnTo}`);
+    }
     return {
       configured: true,
       authorizeUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,

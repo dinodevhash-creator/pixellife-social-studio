@@ -53,6 +53,133 @@ function escapeDriveQuery(str: string): string {
   return str.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+export interface DriveAuthCheckResult {
+  driveConnected: boolean;
+  needsDriveScope: boolean;
+  apiDisabled: boolean;
+  apiEnableUrl: string | null;
+  accountEmail: string | null;
+  accountName: string | null;
+  error: string | null;
+}
+
+const DEFAULT_DRIVE_API_ENABLE_URL =
+  'https://console.cloud.google.com/apis/library/drive.googleapis.com';
+
+export function parseDriveApiError(
+  status: number,
+  bodyText: string,
+): {
+  message: string;
+  needsDriveScope: boolean;
+  apiDisabled: boolean;
+  apiEnableUrl: string | null;
+} {
+  const lower = bodyText.toLowerCase();
+  const isApiDisabled =
+    lower.includes('accessnotconfigured') ||
+    lower.includes('has not been used in project') ||
+    lower.includes('service_disabled') ||
+    lower.includes('drive.googleapis.com');
+
+  if (isApiDisabled && !lower.includes('insufficient')) {
+    const urlMatch = bodyText.match(/https:\/\/console\.developers\.google\.com\/[^\s"\\]+/);
+    return {
+      message:
+        'Google Drive API belum diaktifkan di project Google Cloud Console Anda. Aktifkan Google Drive API lalu klik Cek Ulang.',
+      needsDriveScope: false,
+      apiDisabled: true,
+      apiEnableUrl: urlMatch?.[0] ?? DEFAULT_DRIVE_API_ENABLE_URL,
+    };
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('insufficient') ||
+    lower.includes('scope')
+  ) {
+    return {
+      message:
+        'Izin Google Drive belum aktif pada akun Google Anda. Klik "Hubungkan Google Auth (Drive & YouTube)" untuk login ulang dan memberi izin Google Drive.',
+      needsDriveScope: true,
+      apiDisabled: false,
+      apiEnableUrl: null,
+    };
+  }
+
+  return {
+    message: `Google Drive API gagal (${status}): ${bodyText.slice(0, 160)}`,
+    needsDriveScope: false,
+    apiDisabled: false,
+    apiEnableUrl: null,
+  };
+}
+
+export async function checkGoogleDriveAuthStatus(
+  accessToken: string | null,
+  fetchFn?: FetchLike,
+): Promise<DriveAuthCheckResult> {
+  if (!accessToken) {
+    return {
+      driveConnected: false,
+      needsDriveScope: true,
+      apiDisabled: false,
+      apiEnableUrl: null,
+      accountEmail: null,
+      accountName: null,
+      error: 'Akun Google belum terhubung.',
+    };
+  }
+
+  const fetcher = fetchFn ?? fetch;
+  try {
+    const res = await fetcher(
+      'https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)',
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    );
+
+    if (res.ok) {
+      const data = (await res.json()) as {
+        user?: { displayName?: string; emailAddress?: string };
+      };
+      return {
+        driveConnected: true,
+        needsDriveScope: false,
+        apiDisabled: false,
+        apiEnableUrl: null,
+        accountEmail: data.user?.emailAddress ?? null,
+        accountName: data.user?.displayName ?? null,
+        error: null,
+      };
+    }
+
+    const errText = await res.text();
+    const parsed = parseDriveApiError(res.status, errText);
+    return {
+      driveConnected: false,
+      needsDriveScope: parsed.needsDriveScope,
+      apiDisabled: parsed.apiDisabled,
+      apiEnableUrl: parsed.apiEnableUrl,
+      accountEmail: null,
+      accountName: null,
+      error: parsed.message,
+    };
+  } catch (err) {
+    return {
+      driveConnected: false,
+      needsDriveScope: false,
+      apiDisabled: false,
+      apiEnableUrl: null,
+      accountEmail: null,
+      accountName: null,
+      error: err instanceof Error ? err.message : 'Gagal memeriksa koneksi Google Drive.',
+    };
+  }
+}
+
 export async function listGoogleDriveVideos(
   accessToken: string,
   opts?: {
@@ -91,18 +218,18 @@ export async function listGoogleDriveVideos(
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 
-  if (res.status === 401 || res.status === 403) {
-    const errText = await res.text();
-    const err = new Error(
-      `Izin Google Drive belum aktif (${res.status}): ${errText.slice(0, 180)}`,
-    ) as Error & { needsDriveScope?: boolean };
-    err.needsDriveScope = true;
-    throw err;
-  }
-
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`Google Drive API gagal (${res.status}): ${errText.slice(0, 180)}`);
+    const parsed = parseDriveApiError(res.status, errText);
+    const err = new Error(parsed.message) as Error & {
+      needsDriveScope?: boolean;
+      apiDisabled?: boolean;
+      apiEnableUrl?: string | null;
+    };
+    err.needsDriveScope = parsed.needsDriveScope;
+    err.apiDisabled = parsed.apiDisabled;
+    err.apiEnableUrl = parsed.apiEnableUrl;
+    throw err;
   }
 
   const data = (await res.json()) as {

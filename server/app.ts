@@ -14,8 +14,10 @@ import { AIService } from './ai/provider.js';
 import {
   buildOAuthStartUrl,
   exchangeOAuthCode,
+  parseOAuthReturnTab,
   refreshTikTokAccessToken,
   refreshYouTubeAccessToken,
+  type OAuthReturnTab,
 } from './auth/oauth.js';
 import { fetchAuthenticatedProfile } from './auth/profileSync.js';
 import { createDatabase } from './db/database.js';
@@ -23,6 +25,7 @@ import { makeId, StudioRepository } from './db/repository.js';
 import { renderPrivacyPolicyHtml, renderTermsOfServiceHtml } from './legal/pages.js';
 import { getLastFfmpegError, probeMedia, runFfmpeg } from './video/ffmpegUtils.js';
 import {
+  checkGoogleDriveAuthStatus,
   downloadGoogleDriveFile,
   extractDriveFileId,
   isDriveFolderUrl,
@@ -742,8 +745,22 @@ export function createStudioApp(opts?: {
         jobs,
       });
     } catch (err) {
+      const needsDriveAuth = Boolean(
+        err &&
+          typeof err === 'object' &&
+          'needsDriveScope' in err &&
+          (err as { needsDriveScope?: boolean }).needsDriveScope,
+      );
+      const apiDisabled = Boolean(
+        err &&
+          typeof err === 'object' &&
+          'apiDisabled' in err &&
+          (err as { apiDisabled?: boolean }).apiDisabled,
+      );
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Produksi 1-Klik gagal diproses.',
+        ...(needsDriveAuth ? { needsDriveAuth: true } : {}),
+        ...(apiDisabled ? { apiDisabled: true } : {}),
       });
     }
   });
@@ -799,41 +816,97 @@ export function createStudioApp(opts?: {
     }
   });
 
-  // OAuth2 endpoints for YouTube & TikTok
+  const parseReturnToParam = (raw: unknown): OAuthReturnTab | undefined => {
+    if (raw === 'mission' || raw === 'video' || raw === 'settings') return raw;
+    return undefined;
+  };
+
+  // Unified Google Auth (YouTube Shorts + Google Drive) status check
+  app.get('/api/oauth/google/status', async (req, res) => {
+    const returnTo = parseReturnToParam(req.query.returnTo);
+    const baseUrl =
+      repo.getSetting('public_base_url') ||
+      process.env.PUBLIC_BASE_URL ||
+      `${req.protocol}://${req.get('host')}`;
+    const secrets = repo.getConnectionSecrets('youtube_shorts');
+    const conn = repo.getConnection('youtube_shorts');
+    const oauthInfo = buildOAuthStartUrl(
+      'youtube_shorts',
+      baseUrl,
+      {
+        clientId: secrets.oauthClientId,
+        clientSecret: secrets.oauthClientSecret,
+      },
+      { returnTo },
+    );
+
+    const token = await getFreshGoogleToken();
+    const driveStatus = await checkGoogleDriveAuthStatus(token, opts?.driveFetchFn);
+
+    res.json({
+      oauthConfigured: oauthInfo.configured,
+      hasToken: Boolean(token),
+      driveConnected: driveStatus.driveConnected,
+      needsDriveScope: driveStatus.needsDriveScope,
+      apiDisabled: driveStatus.apiDisabled,
+      apiEnableUrl: driveStatus.apiEnableUrl,
+      accountEmail: driveStatus.accountEmail,
+      accountName: driveStatus.accountName,
+      youtubeHandle: conn.handle || null,
+      authorizeUrl: oauthInfo.authorizeUrl,
+      redirectUri: oauthInfo.redirectUri,
+      error: driveStatus.error,
+    });
+  });
+
+  // OAuth2 endpoints for Google (YouTube + Drive) & TikTok
   app.get('/api/oauth/:platform/start', (req, res) => {
-    const parsedPlatform = PlatformEnum.safeParse(req.params.platform);
+    const rawPlatform = req.params.platform === 'google' ? 'youtube_shorts' : req.params.platform;
+    const parsedPlatform = PlatformEnum.safeParse(rawPlatform);
     if (!parsedPlatform.success) {
       res.status(400).json({ error: 'Platform tidak valid' });
       return;
     }
+    const returnTo = parseReturnToParam(req.query.returnTo);
     const baseUrl =
       repo.getSetting('public_base_url') ||
       process.env.PUBLIC_BASE_URL ||
       `${req.protocol}://${req.get('host')}`;
     const secrets = repo.getConnectionSecrets(parsedPlatform.data);
-    const info = buildOAuthStartUrl(parsedPlatform.data, baseUrl, {
-      clientId: secrets.oauthClientId,
-      clientSecret: secrets.oauthClientSecret,
-    });
+    const info = buildOAuthStartUrl(
+      parsedPlatform.data,
+      baseUrl,
+      {
+        clientId: secrets.oauthClientId,
+        clientSecret: secrets.oauthClientSecret,
+      },
+      { returnTo },
+    );
     res.json(info);
   });
 
   app.get('/api/oauth/:platform/callback', async (req, res) => {
-    const parsedPlatform = PlatformEnum.safeParse(req.params.platform);
+    const rawPlatform = req.params.platform === 'google' ? 'youtube_shorts' : req.params.platform;
+    const parsedPlatform = PlatformEnum.safeParse(rawPlatform);
     const oauthErr = typeof req.query.error === 'string' ? req.query.error : '';
     const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const returnTab = parseOAuthReturnTab(
+      typeof req.query.state === 'string' ? req.query.state : undefined,
+    );
+    const tabQuery = returnTab ? `&tab=${returnTab}` : '';
+
     if (!parsedPlatform.success) {
-      res.redirect('/?oauth=error&reason=invalid_platform');
+      res.redirect(`/?oauth=error&reason=invalid_platform${tabQuery}`);
       return;
     }
     if (oauthErr) {
       res.redirect(
-        `/?oauth=error&platform=${parsedPlatform.data}&reason=${encodeURIComponent(oauthErr)}`,
+        `/?oauth=error&platform=${parsedPlatform.data}&reason=${encodeURIComponent(oauthErr)}${tabQuery}`,
       );
       return;
     }
     if (!code) {
-      res.redirect(`/?oauth=error&platform=${parsedPlatform.data}&reason=missing_code`);
+      res.redirect(`/?oauth=error&platform=${parsedPlatform.data}&reason=missing_code${tabQuery}`);
       return;
     }
     try {
@@ -891,11 +964,11 @@ export function createStudioApp(opts?: {
       );
       orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
       const handleQuery = syncedHandle ? `&handle=${encodeURIComponent(syncedHandle)}` : '';
-      res.redirect(`/?oauth=connected&platform=${parsedPlatform.data}${handleQuery}`);
+      res.redirect(`/?oauth=connected&platform=${parsedPlatform.data}${handleQuery}${tabQuery}`);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       res.redirect(
-        `/?oauth=error&platform=${parsedPlatform.data}&reason=${encodeURIComponent(reason)}`,
+        `/?oauth=error&platform=${parsedPlatform.data}&reason=${encodeURIComponent(reason)}${tabQuery}`,
       );
     }
   });

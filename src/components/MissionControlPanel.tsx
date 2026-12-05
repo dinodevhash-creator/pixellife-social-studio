@@ -6,13 +6,16 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
   FolderOpen,
   HardDrive,
   Loader2,
   Play,
+  RefreshCw,
   Rocket,
   Save,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Terminal,
@@ -23,15 +26,20 @@ import {
   PLATFORM_META,
   type ActivityLog,
   type BrandProfile,
+  type GoogleAuthStatus,
   type PlatformId,
   type QuickProduceActionMode,
   type QuickProduceResponse,
 } from '../../shared/types';
+import { api } from '../lib/api';
 
 interface Props {
   brand: BrandProfile;
   logs: ActivityLog[];
   pipelineRunning: boolean;
+  googleAuth: GoogleAuthStatus | null;
+  googleAuthLoading: boolean;
+  onRefreshGoogleAuth: () => Promise<void>;
   onSaveBrand: (patch: Partial<BrandProfile>) => Promise<void>;
   onRunCustomCycle: (platforms: PlatformId[], topicHint: string) => Promise<void>;
   onQuickProduce: (opts: {
@@ -41,6 +49,7 @@ interface Props {
     actionMode?: QuickProduceActionMode;
     autoConvert916?: boolean;
   }) => Promise<QuickProduceResponse>;
+  onOpenSettings?: () => void;
 }
 
 const QUICK_PROMPT_PRESETS: Array<{ label: string; prompt: string }> = [
@@ -84,9 +93,13 @@ export const MissionControlPanel: React.FC<Props> = ({
   brand,
   logs,
   pipelineRunning,
+  googleAuth,
+  googleAuthLoading,
+  onRefreshGoogleAuth,
   onSaveBrand,
   onRunCustomCycle,
   onQuickProduce,
+  onOpenSettings,
 }) => {
   // 1-Click Quick Produce state
   const [quickPrompt, setQuickPrompt] = useState('');
@@ -95,6 +108,32 @@ export const MissionControlPanel: React.FC<Props> = ({
   const [autoConvert916, setAutoConvert916] = useState(true);
   const [quickRunning, setQuickRunning] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
+  const [googleAuthConnecting, setGoogleAuthConnecting] = useState(false);
+
+  const handleConnectGoogleAuth = async () => {
+    setGoogleAuthConnecting(true);
+    setQuickError(null);
+    try {
+      const info = await api.getOAuthStart('google', 'mission');
+      if (info.configured && info.authorizeUrl) {
+        window.location.assign(info.authorizeUrl);
+        return;
+      }
+      if (onOpenSettings) {
+        onOpenSettings();
+      } else {
+        setQuickError(
+          'Client ID & Secret Google OAuth belum diatur. Buka tab Settings → Google Auth untuk mengisinya.',
+        );
+      }
+    } catch (err) {
+      setQuickError(
+        err instanceof Error ? err.message : 'Gagal memulai Google Auth. Coba lagi.',
+      );
+    } finally {
+      setGoogleAuthConnecting(false);
+    }
+  };
 
   // Collapsible manual Brand Persona form state
   const [showManualBrand, setShowManualBrand] = useState(false);
@@ -311,6 +350,125 @@ export const MissionControlPanel: React.FC<Props> = ({
                 if (quickError) setQuickError(null);
               }}
             />
+
+            {/* 1-Click Google Auth (Drive & YouTube) Status Bar */}
+            <div
+              id="mission-google-auth-bar"
+              className={`mt-2 flex flex-col gap-2 rounded border-2 px-3 py-2.5 text-[11px] sm:flex-row sm:items-center sm:justify-between ${
+                googleAuth?.driveConnected
+                  ? 'border-[#3B7A57] bg-[#E6F4EC] text-[#1F4A33]'
+                  : googleAuth?.apiDisabled
+                    ? 'border-[#D96B27] bg-[#FFF4E5] text-[#7C3A12]'
+                    : 'border-[#D9CBB5] bg-[#F7F0E3] text-[#4F3F32]'
+              }`}
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+                {googleAuth?.driveConnected ? (
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#3B7A57] sm:mt-0" />
+                ) : (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#D96B27] sm:mt-0" />
+                )}
+                <div className="min-w-0 leading-snug">
+                  {!googleAuth ? (
+                    <span className="font-semibold">Memeriksa status Google Auth (Drive &amp; YouTube)...</span>
+                  ) : googleAuth.driveConnected ? (
+                    <div className="font-bold">
+                      Google Auth Aktif (Drive &amp; YouTube)
+                      {googleAuth.accountEmail
+                        ? ` • ${googleAuth.accountEmail}`
+                        : googleAuth.youtubeHandle
+                          ? ` • ${googleAuth.youtubeHandle}`
+                          : ''}
+                    </div>
+                  ) : googleAuth.apiDisabled ? (
+                    <div>
+                      <span className="font-bold">Google Drive API belum aktif di GCP.</span>{' '}
+                      Aktifkan di Google Cloud Console lalu klik Cek Ulang.
+                    </div>
+                  ) : googleAuth.oauthConfigured ? (
+                    <div>
+                      <span className="font-bold">
+                        {googleAuth.hasToken
+                          ? 'Izin Google Drive belum aktif pada akun Google Anda.'
+                          : 'Google Auth belum terhubung.'}
+                      </span>{' '}
+                      Login 1 klik untuk akses link folder &amp; file privat Google Drive.
+                    </div>
+                  ) : (
+                    <div>
+                      <span className="font-bold">Google OAuth belum dikonfigurasi.</span> Link
+                      file publik (<em>Anyone with the link</em>) tetap bisa dipakai, atau atur
+                      Client ID di Settings.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+                {googleAuth?.apiDisabled && googleAuth.apiEnableUrl && (
+                  <a
+                    href={googleAuth.apiEnableUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="pixel-btn pixel-btn-primary flex-1 justify-center py-1.5 text-[11px] sm:flex-none"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Aktifkan Drive API</span>
+                  </a>
+                )}
+
+                {googleAuth?.oauthConfigured && !googleAuth.apiDisabled && (
+                  <button
+                    id="btn-mission-google-auth"
+                    type="button"
+                    disabled={googleAuthConnecting}
+                    onClick={() => void handleConnectGoogleAuth()}
+                    className={`pixel-btn flex-1 justify-center py-1.5 text-[11px] sm:flex-none ${
+                      googleAuth.driveConnected ? 'pixel-btn-neutral' : 'pixel-btn-primary'
+                    }`}
+                  >
+                    {googleAuthConnecting ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <ExternalLink className="h-3 w-3" />
+                    )}
+                    <span>
+                      {googleAuthConnecting
+                        ? 'Membuka Google...'
+                        : googleAuth.driveConnected
+                          ? 'Ganti Akun'
+                          : googleAuth.hasToken
+                            ? 'Aktifkan Izin Google Drive'
+                            : 'Hubungkan Google Auth'}
+                    </span>
+                  </button>
+                )}
+
+                {googleAuth && !googleAuth.oauthConfigured && onOpenSettings && (
+                  <button
+                    id="btn-mission-google-auth"
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="pixel-btn pixel-btn-neutral flex-1 justify-center py-1.5 text-[11px] sm:flex-none"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    <span>Setup Google Auth</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={googleAuthLoading}
+                  onClick={() => void onRefreshGoogleAuth()}
+                  title="Cek ulang status Google Auth"
+                  className="pixel-btn pixel-btn-neutral px-2 py-1.5 text-[11px]"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${googleAuthLoading ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* 3. Target Platforms */}

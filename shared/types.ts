@@ -384,6 +384,21 @@ export interface QuickProduceResponse {
   jobs: PublishJob[];
 }
 
+export interface GoogleAuthStatus {
+  oauthConfigured: boolean;
+  hasToken: boolean;
+  driveConnected: boolean;
+  needsDriveScope: boolean;
+  apiDisabled: boolean;
+  apiEnableUrl: string | null;
+  accountEmail: string | null;
+  accountName: string | null;
+  youtubeHandle: string | null;
+  authorizeUrl: string | null;
+  redirectUri: string | null;
+  error: string | null;
+}
+
 export const PLATFORM_META: Record<
   PlatformId,
   {

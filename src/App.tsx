@@ -12,6 +12,7 @@ import type {
   AgentState,
   BrandProfile,
   ContentItem,
+  GoogleAuthStatus,
   InteractionItem,
   MediaAsset,
   PlatformId,
@@ -51,12 +52,26 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('mission');
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>('agent-nara');
   const [toast, setToast] = useState<string | null>(null);
+  const [googleAuth, setGoogleAuth] = useState<GoogleAuthStatus | null>(null);
+  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 4000);
+  }, []);
+
+  const refreshGoogleAuth = useCallback(async (returnTo: 'mission' | 'video' | 'settings' = 'mission') => {
+    setGoogleAuthLoading(true);
+    try {
+      const status = await api.getGoogleAuthStatus(returnTo);
+      setGoogleAuth(status);
+    } catch {
+      // keep previous status if transient error
+    } finally {
+      setGoogleAuthLoading(false);
+    }
   }, []);
 
   const refreshState = useCallback(async () => {
@@ -66,6 +81,7 @@ export function App() {
 
   useEffect(() => {
     void refreshState();
+    void refreshGoogleAuth('mission');
 
     // Detect OAuth redirect result from Google / TikTok callback
     if (typeof window !== 'undefined') {
@@ -74,16 +90,26 @@ export function App() {
       const oauthPlatform = params.get('platform') || 'OAuth';
       const oauthHandle = params.get('handle');
       const oauthReason = params.get('reason');
+      const returnTab = params.get('tab');
+      const resolvedTab: TabId =
+        returnTab === 'mission' || returnTab === 'video' || returnTab === 'settings'
+          ? returnTab
+          : 'settings';
+
       if (oauthStatus === 'connected') {
-        setActiveTab('settings');
+        setActiveTab(resolvedTab);
+        const label =
+          oauthPlatform === 'youtube_shorts'
+            ? 'Google (YouTube Shorts & Google Drive)'
+            : oauthPlatform.replace('_', ' ');
         showToast(
           oauthHandle
-            ? `Akun ${oauthPlatform.replace('_', ' ')} (${oauthHandle}) berhasil terhubung & Mode Live aktif!`
-            : `Akun ${oauthPlatform.replace('_', ' ')} berhasil terhubung & Mode Live aktif!`,
+            ? `Akun ${label} (${oauthHandle}) berhasil terhubung & Mode Live aktif!`
+            : `Akun ${label} berhasil terhubung & Mode Live aktif!`,
         );
         window.history.replaceState({}, '', window.location.pathname);
       } else if (oauthStatus === 'error') {
-        setActiveTab('settings');
+        setActiveTab(resolvedTab);
         showToast(
           `Koneksi OAuth gagal (${oauthReason || 'dibatalkan'}). Periksa Redirect URI & Client ID/Secret.`,
         );
@@ -322,6 +348,9 @@ export function App() {
                 brand={state.brand}
                 logs={state.logs}
                 pipelineRunning={state.pipelineRunning}
+                googleAuth={googleAuth}
+                googleAuthLoading={googleAuthLoading}
+                onRefreshGoogleAuth={() => refreshGoogleAuth('mission')}
                 onSaveBrand={async (patch: Partial<BrandProfile>) => {
                   await api.updateBrand(patch);
                   showToast('Profil brand berhasil diperbarui.');
@@ -359,6 +388,7 @@ export function App() {
                     throw err;
                   }
                 }}
+                onOpenSettings={() => setActiveTab('settings')}
               />
             )}
 
@@ -478,12 +508,18 @@ export function App() {
                 brand={state.brand}
                 ai={state.ai}
                 connections={state.connections}
+                googleAuth={googleAuth}
+                googleAuthLoading={googleAuthLoading}
+                onRefreshGoogleAuth={() => refreshGoogleAuth('settings')}
                 onSaveAISettings={async (patch) => {
                   await api.updateAISettings(patch);
                   showToast('Pengaturan AI, Video & Server disimpan.');
                 }}
                 onUpdateConnection={async (platform, patch) => {
                   await api.updateConnection(platform, patch);
+                  if (platform === 'youtube_shorts') {
+                    void refreshGoogleAuth('settings');
+                  }
                   showToast(`Adapter ${platform.toUpperCase()} diperbarui.`);
                 }}
                 onApplyHandleToBrand={async (handle) => {
