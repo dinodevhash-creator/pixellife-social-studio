@@ -85,7 +85,7 @@ describe('TikTok Developer Portal Complete Readiness Kit', () => {
     expect(privacyRes.text).toContain('Privacy Policy');
     expect(privacyRes.text).toContain('TikTok');
 
-    // Save dynamic URL verification file & contact email (authenticated)
+    // Save 2 dynamic URL verification files & contact email (authenticated)
     const authHeader = `Basic ${Buffer.from('admin:super-secret-studio-pass').toString('base64')}`;
     const saveRes = await request(app)
       .put('/api/tiktok/verification')
@@ -98,17 +98,61 @@ describe('TikTok Developer Portal Complete Readiness Kit', () => {
     expect(saveRes.status).toBe(200);
     expect(saveRes.body.configured).toBe(true);
     expect(saveRes.body.filename).toBe('tiktokVerifyTest123.txt');
+    expect(saveRes.body.files).toHaveLength(1);
 
-    // Dynamic verification file MUST be accessible publicly WITHOUT Basic Auth!
+    const saveRes2 = await request(app)
+      .put('/api/tiktok/verification')
+      .set('Authorization', authHeader)
+      .send({
+        filename: 'tiktokSecond456.txt',
+        content: 'tiktok-developers-site-verification=SECOND456',
+      });
+    expect(saveRes2.status).toBe(200);
+    expect(saveRes2.body.files).toHaveLength(2);
+
+    // Dynamic verification files MUST be accessible publicly WITHOUT Basic Auth at root AND subpath!
     const verifyRes = await request(app).get('/tiktokVerifyTest123.txt');
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.headers['content-type']).toContain('text/plain');
     expect(verifyRes.text).toBe('tiktok-developers-site-verification=ABC987XYZ');
 
+    const verifyRes2 = await request(app).get('/tiktokSecond456.txt');
+    expect(verifyRes2.status).toBe(200);
+    expect(verifyRes2.text).toBe('tiktok-developers-site-verification=SECOND456');
+
+    const subpathRes = await request(app).get('/terms/tiktokVerifyTest123.txt');
+    expect(subpathRes.status).toBe(200);
+    expect(subpathRes.text).toBe('tiktok-developers-site-verification=ABC987XYZ');
+
+    // Delete first file, second remains active
+    const delRes = await request(app)
+      .put('/api/tiktok/verification')
+      .set('Authorization', authHeader)
+      .send({ deleteFilename: 'tiktokVerifyTest123.txt' });
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.files).toHaveLength(1);
+
     // Updated contact email appears in /terms and /privacy
     const updatedTerms = await request(app).get('/terms');
     expect(updatedTerms.text).toContain('legal@pixellife.studio');
   });
+
+  it('validates ready-to-download TikTok review demo MP4 (<50MB) and POST /api/tiktok/demo-convert', async () => {
+    const demoPath = path.resolve(process.cwd(), 'public/demo/pixellife-tiktok-review-demo.mp4');
+    expect(fs.existsSync(demoPath)).toBe(true);
+    const stat = fs.statSync(demoPath);
+    expect(stat.size).toBeGreaterThan(50_000);
+    expect(stat.size).toBeLessThan(50 * 1024 * 1024);
+
+    // Test /api/tiktok/demo-convert with a tiny 1s synthetic MP4 from ffmpeg
+    const { app } = createStudioApp({ dbPath: ':memory:', stepDelayMs: 0 });
+    const convertRes = await request(app)
+      .post('/api/tiktok/demo-convert')
+      .attach('video', demoPath);
+    expect(convertRes.status).toBe(201);
+    expect(convertRes.body.url).toMatch(/^\/api\/media\/tiktok-review-demo-.*\.mp4$/);
+    expect(convertRes.body.sizeBytes).toBeLessThan(50 * 1024 * 1024);
+  }, 60_000);
 
   it('builds TikTok OAuth start URL with random CSRF state and refreshes TikTok access token', async () => {
     const start1 = buildOAuthStartUrl('tiktok', 'https://pixellife-social-studio-dino.fly.dev', {

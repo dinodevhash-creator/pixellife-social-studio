@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -7,8 +7,12 @@ import {
   ExternalLink,
   FileCheck2,
   ShieldCheck,
+  Trash2,
+  Upload,
 } from 'lucide-react';
+import type { TikTokVerificationFileEntry } from '../../shared/types';
 import { api } from '../lib/api';
+import { TikTokDemoRecorderSection } from './TikTokDemoRecorderSection';
 
 interface Props {
   publicBaseUrl: string;
@@ -22,11 +26,12 @@ const SCOPE_EXPLANATION_EN =
   'user.info.basic: Displays the authenticated creator handle, nickname, and open ID inside the studio dashboard. video.upload: Uploads user-approved MP4 short videos as drafts to the creator TikTok Inbox for final review in the TikTok app. video.publish: Publishes user-approved videos directly to TikTok after querying creator_info and collecting explicit privacy level, interaction toggles (comment/duet/stitch), commercial disclosure, and Music Usage Confirmation.';
 
 export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotify }) => {
+  const txtFileInputRef = useRef<HTMLInputElement | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [verifyFilename, setVerifyFilename] = useState('');
   const [verifyContent, setVerifyContent] = useState('');
   const [contactEmail, setContactEmail] = useState('');
-  const [verificationUrl, setVerificationUrl] = useState<string | null>(null);
+  const [verifyFiles, setVerifyFiles] = useState<TikTokVerificationFileEntry[]>([]);
   const [verifyConfigured, setVerifyConfigured] = useState(false);
   const [savingVerify, setSavingVerify] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
@@ -35,12 +40,30 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
 
   const resolvedBase = (
     publicBaseUrl.trim() ||
-    (typeof window !== 'undefined' ? window.location.origin : 'https://pixellife-social-studio-dino.fly.dev')
+    (typeof window !== 'undefined'
+      ? window.location.origin
+      : 'https://pixellife-social-studio-dino.fly.dev')
   ).replace(/\/$/, '');
 
+  // Trailing slash is critical for TikTok URL Prefix literal matching!
+  const websiteUrlWithSlash = `${resolvedBase}/`;
   const termsUrl = isStandalone ? `${resolvedBase}/terms.html` : `${resolvedBase}/terms`;
   const privacyUrl = isStandalone ? `${resolvedBase}/privacy.html` : `${resolvedBase}/privacy`;
   const redirectUri = `${resolvedBase}/api/oauth/tiktok/callback`;
+
+  const applyVerificationState = (cfg: {
+    filename: string;
+    content: string;
+    contactEmail: string;
+    configured: boolean;
+    files?: TikTokVerificationFileEntry[];
+  }) => {
+    setVerifyFilename(cfg.filename);
+    setVerifyContent(cfg.content);
+    setContactEmail(cfg.contactEmail);
+    setVerifyFiles(cfg.files ?? []);
+    setVerifyConfigured(cfg.configured);
+  };
 
   useEffect(() => {
     if (isStandalone) return;
@@ -49,11 +72,7 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
       .getTikTokVerification()
       .then((cfg) => {
         if (!active) return;
-        setVerifyFilename(cfg.filename);
-        setVerifyContent(cfg.content);
-        setContactEmail(cfg.contactEmail);
-        setVerificationUrl(cfg.verificationUrl);
-        setVerifyConfigured(cfg.configured);
+        applyVerificationState(cfg);
       })
       .catch(() => {
         // Ignore on initial offline render
@@ -80,18 +99,14 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
     setVerifyError(null);
     try {
       const updated = await api.saveTikTokVerification({
-        filename: verifyFilename.trim(),
-        content: verifyContent.trim(),
+        filename: verifyFilename.trim() || undefined,
+        content: verifyContent.trim() || undefined,
         contactEmail: contactEmail.trim(),
       });
-      setVerifyFilename(updated.filename);
-      setVerifyContent(updated.content);
-      setContactEmail(updated.contactEmail);
-      setVerificationUrl(updated.verificationUrl);
-      setVerifyConfigured(updated.configured);
+      applyVerificationState(updated);
       onNotify(
         updated.configured
-          ? `File verifikasi ${updated.filename} langsung aktif di server!`
+          ? `File verifikasi ${updated.filename} aktif live (${updated.files.length} file)!`
           : 'Pengaturan verifikasi & kontak legal berhasil disimpan.',
       );
     } catch (err) {
@@ -101,17 +116,71 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
     }
   };
 
+  const handlePickVerificationTxtFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSavingVerify(true);
+    setVerifyError(null);
+    try {
+      const text = (await file.text()).trim();
+      setVerifyFilename(file.name);
+      setVerifyContent(text);
+      const updated = await api.saveTikTokVerification({
+        filename: file.name,
+        content: text,
+        contactEmail: contactEmail.trim(),
+      });
+      applyVerificationState(updated);
+      onNotify(
+        `File "${file.name}" terbaca & langsung aktif live! Sekarang klik Verify di TikTok Portal.`,
+      );
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : 'Gagal memproses file .txt TikTok.');
+    } finally {
+      setSavingVerify(false);
+      if (txtFileInputRef.current) txtFileInputRef.current.value = '';
+    }
+  };
+
+  const handleDeleteVerificationFile = async (filename: string) => {
+    setSavingVerify(true);
+    setVerifyError(null);
+    try {
+      const updated = await api.saveTikTokVerification({ deleteFilename: filename });
+      applyVerificationState(updated);
+      onNotify(`File verifikasi "${filename}" dihapus.`);
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : 'Gagal menghapus file verifikasi.');
+    } finally {
+      setSavingVerify(false);
+    }
+  };
+
   const copyRows: Array<{
     key: string;
     label: string;
+    hint?: string;
     value: string;
     openHref?: string;
     mono?: boolean;
   }> = [
     { key: 'app_name', label: 'App Name', value: 'PixelLife Social Studio' },
-    { key: 'website', label: 'Website URL (Web Platform)', value: resolvedBase, openHref: resolvedBase, mono: true },
+    {
+      key: 'website',
+      label: 'Website URL & URL Prefix (Wajib Akhiran "/")',
+      hint: 'Pakai URL persis dengan "/" di akhir di tombol URL properties (Production) DAN di kolom Web → Website URL agar langsung terverifikasi.',
+      value: websiteUrlWithSlash,
+      openHref: websiteUrlWithSlash,
+      mono: true,
+    },
     { key: 'terms', label: 'Terms of Service URL', value: termsUrl, openHref: termsUrl, mono: true },
-    { key: 'privacy', label: 'Privacy Policy URL', value: privacyUrl, openHref: privacyUrl, mono: true },
+    {
+      key: 'privacy',
+      label: 'Privacy Policy URL',
+      value: privacyUrl,
+      openHref: privacyUrl,
+      mono: true,
+    },
     { key: 'redirect', label: 'Login Kit Redirect URI', value: redirectUri, mono: true },
   ];
 
@@ -125,7 +194,7 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
               TikTok Developer Portal Kit
             </h2>
             <p className="text-[11px] text-[#685544]">
-              Semua aset, App Icon 1024×1024, URL Legal, &amp; verifikasi domain siap pakai.
+              App Icon 1024×1024, URL Legal, Verifikasi `.txt`, &amp; Demo Video MP4 siap pakai.
             </p>
           </div>
         </div>
@@ -217,6 +286,7 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
                   )}
                 </div>
               </div>
+              {row.hint && <p className="text-[10.5px] text-[#8C4A1C]">{row.hint}</p>}
             </div>
           ))}
         </div>
@@ -263,10 +333,10 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
           </div>
         </div>
 
-        {/* 4. Dynamic URL Ownership Verification File (.txt) — No Redeploy Needed! */}
+        {/* 4. Dynamic URL Ownership Verification File (.txt) — Multi-file + 1-click Upload */}
         <form
           onSubmit={handleSaveVerification}
-          className="space-y-2 rounded border-2 border-[#0F766E] bg-[#F2FBF9] p-3"
+          className="space-y-2.5 rounded border-2 border-[#0F766E] bg-[#F2FBF9] p-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-bold text-[#2B2118]">
@@ -280,20 +350,45 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
                   : 'bg-[#E5D7C0] text-[#685544]'
               }`}
             >
-              {verifyConfigured ? 'Aktif Live' : 'Belum Diisi'}
+              {verifyConfigured ? `${verifyFiles.length} File Aktif` : 'Belum Diisi'}
             </span>
           </div>
 
           <p className="text-[11px] text-[#4F3F32]">
-            Di TikTok Portal → <strong>URL properties</strong> → pilih metode{' '}
-            <strong>URL Prefix / File Signature</strong>, unduh file <code>.txt</code>-nya lalu
-            masukkan nama file &amp; isinya di sini. Server akan langsung menyajikannya secara live!
+            Di TikTok Portal (tab <strong>Production</strong>) klik <strong>URL properties</strong> →
+            pilih <strong>URL prefix</strong> → masukkan <code>{websiteUrlWithSlash}</code> → unduh
+            file <code>.txt</code> → pilih file tersebut di tombol bawah (otomatis aktif di root &amp;
+            subpath!).
           </p>
+
+          <div>
+            <input
+              ref={txtFileInputRef}
+              type="file"
+              accept=".txt,text/plain"
+              onChange={(e) => void handlePickVerificationTxtFile(e)}
+              className="hidden"
+            />
+            <button
+              id="btn-upload-tiktok-verify-txt"
+              type="button"
+              disabled={savingVerify || isStandalone}
+              onClick={() => txtFileInputRef.current?.click()}
+              className="pixel-btn pixel-btn-primary w-full py-1.5 text-[11px]"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>
+                {savingVerify
+                  ? 'Mengaktifkan File...'
+                  : 'Pilih File .txt dari TikTok (Otomatis Aktif Live)'}
+              </span>
+            </button>
+          </div>
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div>
               <label className="mb-0.5 block text-[11px] font-bold text-[#2B2118]">
-                Nama File Verifikasi (.txt)
+                Atau Isi Manual Nama File (.txt)
               </label>
               <input
                 id="input-tiktok-verify-filename"
@@ -337,30 +432,59 @@ export const TikTokDeveloperKitCard: React.FC<Props> = ({ publicBaseUrl, onNotif
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between">
-            <button
-              id="btn-save-tiktok-verify"
-              type="submit"
-              disabled={savingVerify || isStandalone}
-              className="pixel-btn pixel-btn-sage w-full py-1 text-[11px] sm:w-auto"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>{savingVerify ? 'Menyimpan...' : 'Simpan & Aktifkan Verifikasi'}</span>
-            </button>
+          <button
+            id="btn-save-tiktok-verify"
+            type="submit"
+            disabled={savingVerify || isStandalone}
+            className="pixel-btn pixel-btn-sage w-full py-1 text-[11px] sm:w-auto"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            <span>{savingVerify ? 'Menyimpan...' : 'Simpan Manual & Aktifkan'}</span>
+          </button>
 
-            {verifyConfigured && verificationUrl && (
-              <a
-                href={verificationUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="pixel-btn pixel-btn-neutral w-full py-1 text-[11px] sm:w-auto"
-              >
-                <ExternalLink className="h-3 w-3 text-[#0F766E]" />
-                <span>Tes Buka File Verifikasi</span>
-              </a>
-            )}
-          </div>
+          {verifyFiles.length > 0 && (
+            <div className="space-y-1.5 border-t border-[#C5E3DD] pt-2">
+              <div className="text-[11px] font-bold text-[#2B2118]">
+                File Verifikasi Aktif di Server ({verifyFiles.length}):
+              </div>
+              {verifyFiles.map((vf) => (
+                <div
+                  key={vf.filename}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#C5E3DD] bg-[#FFFDF7] px-2 py-1.5 text-[11px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-mono font-bold text-[#2B2118]">{vf.filename}</div>
+                    <div className="truncate font-mono text-[10px] text-[#685544]">{vf.content}</div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <a
+                      href={vf.verificationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="pixel-btn pixel-btn-neutral py-0.5 text-[10px]"
+                      title="Tes buka file verifikasi (200 OK)"
+                    >
+                      <ExternalLink className="h-3 w-3 text-[#0F766E]" />
+                      <span>Tes</span>
+                    </a>
+                    <button
+                      type="button"
+                      disabled={savingVerify}
+                      onClick={() => void handleDeleteVerificationFile(vf.filename)}
+                      className="pixel-btn pixel-btn-danger px-1.5 py-0.5 text-[10px]"
+                      title={`Hapus ${vf.filename}`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </form>
+
+        {/* 5. Demo Video Download + Built-in Sandbox Screen Recorder */}
+        <TikTokDemoRecorderSection onNotify={onNotify} />
       </div>
     </div>
   );

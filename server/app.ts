@@ -20,7 +20,7 @@ import { fetchAuthenticatedProfile } from './auth/profileSync.js';
 import { createDatabase } from './db/database.js';
 import { makeId, StudioRepository } from './db/repository.js';
 import { renderPrivacyPolicyHtml, renderTermsOfServiceHtml } from './legal/pages.js';
-import { getLastFfmpegError } from './video/ffmpegUtils.js';
+import { getLastFfmpegError, probeMedia, runFfmpeg } from './video/ffmpegUtils.js';
 import {
   downloadGoogleDriveFile,
   extractDriveFileId,
@@ -95,22 +95,60 @@ export function createStudioApp(opts?: {
   app.use(express.json({ limit: '2mb' }));
 
   const getTikTokVerificationState = () => {
-    const filename = (
-      repo.getSetting('tiktok_verify_filename') ||
-      process.env.TIKTOK_SITE_VERIFICATION_FILE ||
-      ''
-    ).trim();
-    const content = (
-      repo.getSetting('tiktok_verify_content') ||
-      process.env.TIKTOK_SITE_VERIFICATION_CONTENT ||
-      ''
-    ).trim();
+    const fileMap = new Map<string, string>();
+    const rawList = repo.getSetting('tiktok_verify_files');
+    if (rawList) {
+      try {
+        const parsed = JSON.parse(rawList) as Array<{ filename?: string; content?: string }>;
+        if (Array.isArray(parsed)) {
+          for (const entry of parsed) {
+            const fn = String(entry?.filename ?? '').trim();
+            const ct = String(entry?.content ?? '').trim();
+            if (fn && ct) fileMap.set(fn, ct);
+          }
+        }
+      } catch {
+        // ignore malformed setting
+      }
+    }
+
+    const legacyFilename = (repo.getSetting('tiktok_verify_filename') || '').trim();
+    const legacyContent = (repo.getSetting('tiktok_verify_content') || '').trim();
+    if (legacyFilename && legacyContent && !fileMap.has(legacyFilename)) {
+      fileMap.set(legacyFilename, legacyContent);
+    }
+
+    const envFilename = (process.env.TIKTOK_SITE_VERIFICATION_FILE || '').trim();
+    const envContent = (process.env.TIKTOK_SITE_VERIFICATION_CONTENT || '').trim();
+    if (envFilename && envContent && !fileMap.has(envFilename)) {
+      fileMap.set(envFilename, envContent);
+    }
+
+    const files = Array.from(fileMap.entries()).map(([filename, content]) => ({
+      filename,
+      content,
+    }));
+    const primary = files[files.length - 1] ?? { filename: '', content: '' };
+
     const contactEmail = (
       repo.getSetting('legal_contact_email') ||
       process.env.LEGAL_CONTACT_EMAIL ||
       ''
     ).trim();
-    return { filename, content, contactEmail };
+    return {
+      filename: primary.filename,
+      content: primary.content,
+      contactEmail,
+      files,
+    };
+  };
+
+  const findMatchingVerificationFile = (reqPath: string) => {
+    const clean = reqPath.replace(/^\/+/, '');
+    if (!clean || !clean.endsWith('.txt')) return null;
+    const baseName = path.posix.basename(clean);
+    const { files } = getTikTokVerificationState();
+    return files.find((f) => f.filename === baseName) ?? null;
   };
 
   const resolvePublicBaseUrl = (req: Request) =>
@@ -129,14 +167,11 @@ export function createStudioApp(opts?: {
 
   if (configuredPassword) {
     app.use((req, res, next) => {
-      const verify = getTikTokVerificationState();
       const isPublicVerificationFile =
-        req.method === 'GET' &&
-        Boolean(verify.filename && verify.content) &&
-        req.path === `/${verify.filename}`;
+        req.method === 'GET' && Boolean(findMatchingVerificationFile(req.path));
 
       // Allow Fly.io health check, Meta Reels video pulls, OAuth callbacks,
-      // official Terms/Privacy legal pages, public app icons, and TikTok URL verification files
+      // official Terms/Privacy legal pages, public app icons/demo, and TikTok URL verification files
       if (
         req.path === '/api/health' ||
         isPublicVerificationFile ||
@@ -148,7 +183,8 @@ export function createStudioApp(opts?: {
             req.path === '/terms.html' ||
             req.path === '/privacy.html' ||
             req.path === '/manifest.webmanifest' ||
-            req.path.startsWith('/icons/')))
+            req.path.startsWith('/icons/') ||
+            req.path.startsWith('/demo/')))
       ) {
         return next();
       }
@@ -721,18 +757,28 @@ export function createStudioApp(opts?: {
     }
   });
 
-  // TikTok Developer URL Ownership Verification & Legal Contact Settings
-  app.get('/api/tiktok/verification', (req, res) => {
+  // TikTok Developer URL Ownership Verification & Legal Contact Settings (multi-file)
+  const formatVerificationResponse = (req: Request) => {
     const state = getTikTokVerificationState();
     const baseUrl = resolvePublicBaseUrl(req);
-    const configured = Boolean(state.filename && state.content);
-    res.json({
+    const files = state.files.map((f) => ({
+      filename: f.filename,
+      content: f.content,
+      verificationUrl: `${baseUrl}/${f.filename}`,
+    }));
+    const configured = files.length > 0;
+    return {
       filename: state.filename,
       content: state.content,
       contactEmail: state.contactEmail,
       verificationUrl: configured ? `${baseUrl}/${state.filename}` : null,
       configured,
-    });
+      files,
+    };
+  };
+
+  app.get('/api/tiktok/verification', (req, res) => {
+    res.json(formatVerificationResponse(req));
   });
 
   app.put('/api/tiktok/verification', (req, res) => {
@@ -747,6 +793,7 @@ export function createStudioApp(opts?: {
         )
         .optional(),
       content: z.string().trim().max(500).optional(),
+      deleteFilename: z.string().trim().max(120).optional(),
       contactEmail: z.string().trim().max(160).optional(),
     });
 
@@ -756,37 +803,116 @@ export function createStudioApp(opts?: {
       return;
     }
 
-    if (parsed.data.filename !== undefined) {
-      repo.setSetting('tiktok_verify_filename', parsed.data.filename);
+    const current = getTikTokVerificationState();
+    const fileMap = new Map<string, string>(current.files.map((f) => [f.filename, f.content]));
+
+    if (parsed.data.deleteFilename) {
+      fileMap.delete(parsed.data.deleteFilename);
+      if (repo.getSetting('tiktok_verify_filename') === parsed.data.deleteFilename) {
+        repo.setSetting('tiktok_verify_filename', '');
+        repo.setSetting('tiktok_verify_content', '');
+      }
     }
-    if (parsed.data.content !== undefined) {
+
+    if (parsed.data.filename && parsed.data.content) {
+      fileMap.set(parsed.data.filename, parsed.data.content);
+      repo.setSetting('tiktok_verify_filename', parsed.data.filename);
       repo.setSetting('tiktok_verify_content', parsed.data.content);
     }
+
+    const nextFiles = Array.from(fileMap.entries()).map(([filename, content]) => ({
+      filename,
+      content,
+    }));
+    repo.setSetting('tiktok_verify_files', JSON.stringify(nextFiles));
+
     if (parsed.data.contactEmail !== undefined) {
       repo.setSetting('legal_contact_email', parsed.data.contactEmail);
     }
 
-    const updated = getTikTokVerificationState();
-    const baseUrl = resolvePublicBaseUrl(req);
-    const configured = Boolean(updated.filename && updated.content);
+    const response = formatVerificationResponse(req);
 
     repo.addLog(
       null,
       'Raka',
       'info',
       'tiktok_verification_updated',
-      configured
-        ? `File verifikasi URL TikTok "${updated.filename}" aktif secara live.`
+      response.configured
+        ? `File verifikasi URL TikTok aktif (${response.files.length} file, terbaru: ${response.filename}).`
         : 'Pengaturan verifikasi TikTok & kontak legal diperbarui.',
     );
 
-    res.json({
-      filename: updated.filename,
-      content: updated.content,
-      contactEmail: updated.contactEmail,
-      verificationUrl: configured ? `${baseUrl}/${updated.filename}` : null,
-      configured,
-    });
+    res.json(response);
+  });
+
+  // Convert browser screen recording (WebM/MOV/MP4) to TikTok-compliant H.264 MP4 (<50MB)
+  app.post('/api/tiktok/demo-convert', upload.single('video'), async (req, res) => {
+    if (!req.file) {
+      res.status(400).json({ error: 'File rekaman layar tidak ditemukan.' });
+      return;
+    }
+    const inputPath = req.file.path;
+    const outFilename = `tiktok-review-demo-${makeId('mp4')}.mp4`;
+    const outPath = path.join(orchestrator.mediaDir, outFilename);
+    try {
+      const ffmpegOk = await orchestrator.ensureFfmpegStatus();
+      if (!ffmpegOk) {
+        throw new Error('FFmpeg tidak tersedia di server untuk konversi MP4.');
+      }
+      await runFfmpeg(
+        [
+          '-y',
+          '-i',
+          inputPath,
+          '-vf',
+          "scale='min(1280,iw)':-2",
+          '-c:v',
+          'libx264',
+          '-preset',
+          'veryfast',
+          '-crf',
+          '25',
+          '-maxrate',
+          '2200k',
+          '-bufsize',
+          '4400k',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '96k',
+          '-movflags',
+          '+faststart',
+          outPath,
+        ],
+        180_000,
+      );
+      const stat = fs.statSync(outPath);
+      const meta = await probeMedia(outPath).catch(() => ({
+        durationSec: 0,
+        width: 1280,
+        height: 720,
+        hasAudio: false,
+        aspectRatio: '16:9',
+      }));
+      res.status(201).json({
+        url: `/api/media/${outFilename}`,
+        filename: outFilename,
+        sizeBytes: stat.size,
+        durationSec: meta.durationSec,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengonversi rekaman ke MP4.',
+      });
+    } finally {
+      try {
+        if (fs.existsSync(inputPath)) fs.unlinkSync(inputPath);
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
   });
 
   // TikTok Creator Info Query (required for Direct Post UX compliance)
@@ -1030,11 +1156,11 @@ export function createStudioApp(opts?: {
     res.json(snapshot.ai);
   });
 
-  // Dynamic TikTok Developer URL ownership verification file (e.g. /tiktokXXXX.txt)
-  app.get('/:verifyFile', (req, res, next) => {
-    const verify = getTikTokVerificationState();
-    if (verify.filename && verify.content && req.params.verifyFile === verify.filename) {
-      res.status(200).type('text/plain; charset=utf-8').send(verify.content);
+  // Dynamic TikTok Developer URL ownership verification files (root & nested subpaths, e.g. /tiktokXXXX.txt or /terms/tiktokXXXX.txt)
+  app.get(/\/[^/]+\.txt$/, (req, res, next) => {
+    const matched = findMatchingVerificationFile(req.path);
+    if (matched) {
+      res.status(200).type('text/plain; charset=utf-8').send(matched.content);
       return;
     }
     next();

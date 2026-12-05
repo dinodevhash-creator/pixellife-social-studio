@@ -170,12 +170,19 @@ export interface TikTokCreatorInfo {
   maxVideoPostDurationSec: number;
 }
 
+export interface TikTokVerificationFileEntry {
+  filename: string;
+  content: string;
+  verificationUrl: string;
+}
+
 export interface TikTokVerificationConfig {
   filename: string;
   content: string;
   contactEmail: string;
   verificationUrl: string | null;
   configured: boolean;
+  files: TikTokVerificationFileEntry[];
 }
 
 export type PublishJobStatus =

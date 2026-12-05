@@ -200,6 +200,7 @@ export const api = {
         contactEmail: '',
         verificationUrl: null,
         configured: false,
+        files: [],
       };
     }
     return request<TikTokVerificationConfig>('/api/tiktok/verification');
@@ -208,6 +209,7 @@ export const api = {
   saveTikTokVerification: async (patch: {
     filename?: string;
     content?: string;
+    deleteFilename?: string;
     contactEmail?: string;
   }): Promise<TikTokVerificationConfig> => {
     if (useStandalone) {
@@ -219,6 +221,28 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     });
+  },
+
+  convertTikTokDemoVideo: async (
+    blob: Blob,
+    filename = 'sandbox-recording.webm',
+  ): Promise<{ url: string; filename: string; sizeBytes: number; durationSec: number }> => {
+    if (useStandalone) {
+      throw new Error('Konversi MP4 FFmpeg hanya tersedia di Full-Stack Server (Fly.io / lokal).');
+    }
+    const form = new FormData();
+    form.append('video', blob, filename);
+    const res = await fetch('/api/tiktok/demo-convert', { method: 'POST', body: form });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(typeof body?.error === 'string' ? body.error : 'Konversi MP4 gagal.');
+    }
+    return res.json() as Promise<{
+      url: string;
+      filename: string;
+      sizeBytes: number;
+      durationSec: number;
+    }>;
   },
 
   getTikTokCreatorInfo: async (): Promise<{
