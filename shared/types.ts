@@ -399,6 +399,45 @@ export interface GoogleAuthStatus {
   error: string | null;
 }
 
+export type AutoUploadActionMode = 'schedule_drip' | 'approval' | 'publish_now';
+
+export interface AutoUploadConfig {
+  enabled: boolean;
+  driveFolderUrl: string;
+  platforms: PlatformId[];
+  actionMode: AutoUploadActionMode;
+  postSpacingHours: number;
+  checkIntervalMin: number;
+  maxPerSync: number;
+  autoFixVertical: boolean;
+  briefHint: string;
+  defaultHashtags: string;
+  ctaFooter: string;
+  lastSyncAt: string | null;
+  lastSyncSummary: string | null;
+  lastSyncError: string | null;
+}
+
+export interface ProcessedDriveFile {
+  driveFileId: string;
+  folderId: string;
+  filename: string;
+  mediaAssetId: string | null;
+  status: string;
+  processedAt: string;
+}
+
+export interface AutoUploadSyncResult {
+  config: AutoUploadConfig;
+  scannedCount: number;
+  skippedDuplicateCount: number;
+  processedCount: number;
+  reencodedCount: number;
+  contents: ContentItem[];
+  jobs: PublishJob[];
+  processedFiles: ProcessedDriveFile[];
+}
+
 export const PLATFORM_META: Record<
   PlatformId,
   {

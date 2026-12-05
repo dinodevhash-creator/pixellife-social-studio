@@ -10,6 +10,7 @@ import type { FetchLike } from './adapters/live/types.js';
 import { PlatformAdapterRegistry } from './adapters/registry.js';
 import { queryTikTokCreatorInfo } from './adapters/live/tiktok.js';
 import { StudioOrchestrator } from './agents/orchestrator.js';
+import { AutoUploadService } from './agents/autoUploader.js';
 import { AIService } from './ai/provider.js';
 import {
   buildOAuthStartUrl,
@@ -38,6 +39,7 @@ export interface AppContext {
   orchestrator: StudioOrchestrator;
   repo: StudioRepository;
   ai: AIService;
+  autoUploader: AutoUploadService;
 }
 
 const PlatformEnum = z.enum(ALL_PLATFORMS as [PlatformId, ...PlatformId[]]);
@@ -83,6 +85,7 @@ export function createStudioApp(opts?: {
     stepDelayMs: opts?.stepDelayMs,
     mediaDir: opts?.mediaDir,
   });
+  const autoUploader = new AutoUploadService(orchestrator, opts?.driveFetchFn);
 
   const upload = multer({
     storage: multer.diskStorage({
@@ -396,6 +399,158 @@ export function createStudioApp(opts?: {
       res.status(201).json(asset);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Upload gagal' });
+    }
+  });
+
+  // ===== Auto-Upload Konten Siap Tayang (Pre-Upload Prep Only) =====
+  const AutoUploadPatchSchema = z.object({
+    enabled: z.boolean().optional(),
+    driveFolderUrl: z.string().trim().max(600).optional(),
+    platforms: z.array(PlatformEnum).min(1).optional(),
+    actionMode: z.enum(['schedule_drip', 'approval', 'publish_now']).optional(),
+    postSpacingHours: z.number().min(0.25).max(168).optional(),
+    checkIntervalMin: z.number().int().min(5).max(1440).optional(),
+    maxPerSync: z.number().int().min(1).max(10).optional(),
+    autoFixVertical: z.boolean().optional(),
+    briefHint: z.string().max(500).optional(),
+    defaultHashtags: z.string().max(300).optional(),
+    ctaFooter: z.string().max(300).optional(),
+  });
+
+  const autoUploadErrorBody = (err: unknown, fallback: string) => {
+    const e = err as { needsDriveScope?: boolean; apiDisabled?: boolean; apiEnableUrl?: string | null };
+    return {
+      error: err instanceof Error ? err.message : fallback,
+      needsDriveAuth: Boolean(e?.needsDriveScope),
+      apiDisabled: Boolean(e?.apiDisabled),
+      apiEnableUrl: e?.apiEnableUrl ?? null,
+    };
+  };
+
+  app.get('/api/auto-upload/config', (_req, res) => {
+    res.json({
+      config: repo.getAutoUploadConfig(),
+      processedFiles: repo.listProcessedDriveFiles(30),
+      syncRunning: autoUploader.isSyncRunning(),
+    });
+  });
+
+  app.put('/api/auto-upload/config', (req, res) => {
+    const parsed = AutoUploadPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Pengaturan Auto-Upload tidak valid.' });
+      return;
+    }
+    if (parsed.data.driveFolderUrl && !extractDriveFileId(parsed.data.driveFolderUrl)) {
+      res.status(400).json({ error: 'Format link folder Google Drive tidak dikenali.' });
+      return;
+    }
+    if (parsed.data.enabled && !(parsed.data.driveFolderUrl ?? repo.getAutoUploadConfig().driveFolderUrl).trim()) {
+      res.status(400).json({ error: 'Tempel link folder Google Drive sebelum mengaktifkan Auto-Watch.' });
+      return;
+    }
+    const config = repo.saveAutoUploadConfig(parsed.data);
+    repo.addLog(
+      null,
+      'Raka',
+      'info',
+      'auto_upload_config',
+      `Pengaturan Auto-Upload disimpan (Auto-Watch ${config.enabled ? 'ON' : 'OFF'}, mode ${config.actionMode}).`,
+    );
+    orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+    res.json({ config, processedFiles: repo.listProcessedDriveFiles(30) });
+  });
+
+  app.post('/api/auto-upload/sync-now', async (req, res) => {
+    const parsed = AutoUploadPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Input sync tidak valid.' });
+      return;
+    }
+    try {
+      const result = await autoUploader.syncDriveFolder({ overrideConfig: parsed.data });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json(autoUploadErrorBody(err, 'Sync Auto-Upload gagal.'));
+    }
+  });
+
+  app.post('/api/auto-upload/batch-upload', upload.array('videos', 10), async (req, res) => {
+    const files =
+      (req.files as
+        | Array<{ filename: string; originalname: string; mimetype: string; path: string }>
+        | undefined) ?? [];
+    if (files.length === 0) {
+      res.status(400).json({ error: 'Pilih 1–10 file video (field "videos").' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, string | undefined>;
+    const raw: Record<string, unknown> = {};
+    if (body.platforms) {
+      try {
+        raw.platforms = JSON.parse(body.platforms);
+      } catch {
+        raw.platforms = body.platforms.split(',').map((p) => p.trim()).filter(Boolean);
+      }
+    }
+    if (body.actionMode) raw.actionMode = body.actionMode;
+    if (body.postSpacingHours) raw.postSpacingHours = Number(body.postSpacingHours);
+    if (body.autoFixVertical !== undefined) raw.autoFixVertical = body.autoFixVertical === 'true';
+    if (body.briefHint !== undefined) raw.briefHint = body.briefHint;
+    if (body.defaultHashtags !== undefined) raw.defaultHashtags = body.defaultHashtags;
+    if (body.ctaFooter !== undefined) raw.ctaFooter = body.ctaFooter;
+
+    const parsed = AutoUploadPatchSchema.safeParse(raw);
+    if (!parsed.success) {
+      for (const f of files) {
+        try {
+          fs.unlinkSync(f.path);
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Pengaturan batch tidak valid.' });
+      return;
+    }
+    try {
+      const result = await autoUploader.prepareBatchUploadedFiles(
+        files.map((f) => ({ filename: f.filename, originalName: f.originalname, mimetype: f.mimetype })),
+        parsed.data,
+      );
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json(autoUploadErrorBody(err, 'Batch upload gagal.'));
+    }
+  });
+
+  app.delete('/api/auto-upload/history/:driveFileId', (req, res) => {
+    const deleted = repo.deleteProcessedDriveFile(req.params.driveFileId);
+    res.json({ deleted, processedFiles: repo.listProcessedDriveFiles(30) });
+  });
+
+  app.post('/api/content/approve-all', (req, res) => {
+    const schema = z.object({ postSpacingHours: z.number().min(0.25).max(168).optional() });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'postSpacingHours tidak valid.' });
+      return;
+    }
+    const spacingHours = parsed.data.postSpacingHours ?? (repo.getAutoUploadConfig().postSpacingHours || 6);
+    const spacingMs = spacingHours * 3_600_000;
+    const pending = repo.listPendingApprovalContents();
+    const latest = repo.getLatestScheduledAt();
+    const latestMs = latest ? Date.parse(latest) || 0 : 0;
+    let slotMs = Math.max(Date.now(), latestMs) + spacingMs;
+    const items: ContentItem[] = [];
+    try {
+      for (const item of pending) {
+        items.push(orchestrator.approveAndSchedule(item.id, new Date(slotMs).toISOString()));
+        slotMs += spacingMs;
+      }
+      orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+      res.json({ count: items.length, items });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menjadwalkan semua.' });
     }
   });
 
@@ -1507,5 +1662,5 @@ export function createStudioApp(opts?: {
     });
   }
 
-  return { app, orchestrator, repo, ai };
+  return { app, orchestrator, repo, ai, autoUploader };
 }

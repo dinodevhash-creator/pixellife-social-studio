@@ -19,6 +19,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Terminal,
+  UploadCloud,
   Video,
 } from 'lucide-react';
 import {
@@ -32,6 +33,7 @@ import {
   type QuickProduceResponse,
 } from '../../shared/types';
 import { api } from '../lib/api';
+import { AutoUploadReadyCard } from './AutoUploadReadyCard';
 
 interface Props {
   brand: BrandProfile;
@@ -109,6 +111,7 @@ export const MissionControlPanel: React.FC<Props> = ({
   const [quickRunning, setQuickRunning] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
   const [googleAuthConnecting, setGoogleAuthConnecting] = useState(false);
+  const [missionMode, setMissionMode] = useState<'auto_upload' | 'quick_produce'>('auto_upload');
 
   const handleConnectGoogleAuth = async () => {
     setGoogleAuthConnecting(true);
@@ -238,9 +241,50 @@ export const MissionControlPanel: React.FC<Props> = ({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Left Column: 1-Click Quick Produce + Collapsible Brand Persona */}
+      {/* Left Column: Auto-Upload / 1-Click Quick Produce + Collapsible Brand Persona */}
       <div className="space-y-4 lg:col-span-7">
+        {/* Mode switcher */}
+        <div className="grid grid-cols-2 gap-1.5 rounded border-2 border-[#2B2118] bg-[#F7F0E3] p-1">
+          <button
+            id="tab-mission-auto-upload"
+            type="button"
+            onClick={() => setMissionMode('auto_upload')}
+            className={`flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-[11px] font-extrabold transition-colors sm:text-xs ${
+              missionMode === 'auto_upload'
+                ? 'bg-[#2B2118] text-[#FFFDF7]'
+                : 'text-[#685544] hover:bg-[#FDEBD3]'
+            }`}
+          >
+            <UploadCloud className="h-3.5 w-3.5 shrink-0" />
+            <span>Auto-Upload Siap Tayang</span>
+          </button>
+          <button
+            id="tab-mission-quick-produce"
+            type="button"
+            onClick={() => setMissionMode('quick_produce')}
+            className={`flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-[11px] font-extrabold transition-colors sm:text-xs ${
+              missionMode === 'quick_produce'
+                ? 'bg-[#2B2118] text-[#FFFDF7]'
+                : 'text-[#685544] hover:bg-[#FDEBD3]'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            <span>Produksi 1-Klik (AI)</span>
+          </button>
+        </div>
+
+        {missionMode === 'auto_upload' && (
+          <AutoUploadReadyCard
+            googleAuth={googleAuth}
+            googleAuthLoading={googleAuthLoading}
+            googleAuthConnecting={googleAuthConnecting}
+            onConnectGoogleAuth={() => void handleConnectGoogleAuth()}
+            onRefreshGoogleAuth={onRefreshGoogleAuth}
+          />
+        )}
+
         {/* Hero Card: 1-Click Prompt + Google Drive Link */}
+        {missionMode === 'quick_produce' && (
         <form
           onSubmit={handleQuickProduceSubmit}
           className="pixel-panel border-[#2B2118] bg-[#FFFDF7] p-4"
@@ -596,6 +640,7 @@ export const MissionControlPanel: React.FC<Props> = ({
             </button>
           </div>
         </form>
+        )}
 
         {/* Collapsible Manual Brand Persona & Mission Brief */}
         <div className="pixel-panel overflow-hidden">

@@ -175,6 +175,15 @@ function migrate(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS processed_drive_files (
+      drive_file_id TEXT PRIMARY KEY,
+      folder_id TEXT NOT NULL DEFAULT '',
+      filename TEXT NOT NULL,
+      media_asset_id TEXT,
+      status TEXT NOT NULL DEFAULT 'prepared',
+      processed_at TEXT NOT NULL
+    );
   `);
 
   // Safe migration for existing databases lacking media_asset_id on content_items
@@ -190,6 +199,7 @@ function migrate(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_interactions_status ON interactions(status);
     CREATE INDEX IF NOT EXISTS idx_activity_logs_created ON activity_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_publish_jobs_created ON publish_jobs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_processed_drive_processed_at ON processed_drive_files(processed_at DESC);
   `);
 }
 

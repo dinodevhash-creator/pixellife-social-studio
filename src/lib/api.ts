@@ -1,6 +1,8 @@
 import type {
   AISettingsStatus,
   AgentState,
+  AutoUploadConfig,
+  AutoUploadSyncResult,
   BrandProfile,
   ContentItem,
   GoogleAuthStatus,
@@ -8,6 +10,7 @@ import type {
   MediaAsset,
   PlatformConnection,
   PlatformId,
+  ProcessedDriveFile,
   PublishJob,
   PublishMode,
   QuickProduceActionMode,
@@ -367,6 +370,81 @@ export const api = {
     }
     const qs = returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : '';
     return request(`/api/oauth/${platform}/start${qs}`);
+  },
+
+  getAutoUploadConfig: async (): Promise<{
+    config: AutoUploadConfig;
+    processedFiles: ProcessedDriveFile[];
+    syncRunning?: boolean;
+  }> => {
+    if (useStandalone) {
+      throw new Error('Auto-Upload Konten Siap Tayang hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request('/api/auto-upload/config');
+  },
+
+  saveAutoUploadConfig: async (
+    patch: Partial<AutoUploadConfig>,
+  ): Promise<{ config: AutoUploadConfig; processedFiles: ProcessedDriveFile[] }> => {
+    if (useStandalone) {
+      throw new Error('Auto-Upload hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request('/api/auto-upload/config', { method: 'PUT', body: JSON.stringify(patch) });
+  },
+
+  syncAutoUploadNow: async (patch?: Partial<AutoUploadConfig>): Promise<AutoUploadSyncResult> => {
+    if (useStandalone) {
+      throw new Error('Sync Folder Google Drive hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request('/api/auto-upload/sync-now', {
+      method: 'POST',
+      body: JSON.stringify(patch ?? {}),
+    });
+  },
+
+  batchUploadReadyVideos: async (
+    files: File[],
+    opts: Partial<AutoUploadConfig>,
+  ): Promise<AutoUploadSyncResult> => {
+    if (useStandalone) {
+      throw new Error('Batch upload video siap tayang hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    const form = new FormData();
+    for (const f of files.slice(0, 10)) form.append('videos', f);
+    if (opts.platforms) form.append('platforms', JSON.stringify(opts.platforms));
+    if (opts.actionMode) form.append('actionMode', opts.actionMode);
+    if (opts.postSpacingHours) form.append('postSpacingHours', String(opts.postSpacingHours));
+    if (opts.autoFixVertical !== undefined) form.append('autoFixVertical', String(opts.autoFixVertical));
+    if (opts.briefHint !== undefined) form.append('briefHint', opts.briefHint);
+    if (opts.defaultHashtags !== undefined) form.append('defaultHashtags', opts.defaultHashtags);
+    if (opts.ctaFooter !== undefined) form.append('ctaFooter', opts.ctaFooter);
+    const res = await fetch('/api/auto-upload/batch-upload', { method: 'POST', body: form });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(typeof body?.error === 'string' ? body.error : 'Batch upload gagal.');
+    }
+    return res.json() as Promise<AutoUploadSyncResult>;
+  },
+
+  deleteProcessedDriveFile: async (
+    driveFileId: string,
+  ): Promise<{ deleted: boolean; processedFiles: ProcessedDriveFile[] }> => {
+    if (useStandalone) return { deleted: false, processedFiles: [] };
+    return request(`/api/auto-upload/history/${encodeURIComponent(driveFileId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  approveAllPending: async (
+    postSpacingHours?: number,
+  ): Promise<{ count: number; items: ContentItem[] }> => {
+    if (useStandalone) {
+      throw new Error('Jadwalkan Semua hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request('/api/content/approve-all', {
+      method: 'POST',
+      body: JSON.stringify(postSpacingHours ? { postSpacingHours } : {}),
+    });
   },
 
   updateContent: async (id: string, patch: Partial<ContentItem>): Promise<ContentItem> => {

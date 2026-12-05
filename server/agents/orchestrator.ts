@@ -338,6 +338,9 @@ export class StudioOrchestrator extends EventEmitter {
     actionMode?: 'approval' | 'schedule' | 'publish_now';
     scheduledAt?: string;
     tiktokOptions?: TikTokPostOptions;
+    briefHint?: string;
+    extraHashtags?: string[];
+    ctaFooter?: string;
   }): Promise<{ contents: ContentItem[]; jobs: PublishJob[] }> {
     const media = this.repo.getMediaAsset(opts.mediaAssetId);
     if (!media) throw new Error(`Media asset tidak ditemukan: ${opts.mediaAssetId}`);
@@ -361,9 +364,10 @@ export class StudioOrchestrator extends EventEmitter {
     for (let i = 0; i < opts.platforms.length; i++) {
       const platform = opts.platforms[i];
       const meta = PLATFORM_META[platform];
+      const brief = opts.briefHint?.trim();
       const idea = {
         topic: topicBase,
-        angle: `Video ${media.aspectRatio} berdurasi ${media.durationSec} detik untuk ${meta.displayName}`,
+        angle: `Video ${media.aspectRatio} berdurasi ${media.durationSec} detik untuk ${meta.displayName}${brief ? `. Gaya caption: ${brief}` : ''}`,
         trendReason: `Konten video native di ${meta.displayName} mendapatkan distribusi organik tertinggi.`,
         viralScore: 90,
       };
@@ -371,6 +375,15 @@ export class StudioOrchestrator extends EventEmitter {
       const { visual } = await this.ai.generateVisualConcept(brand, topicBase, copy.hook, platform);
       const visualSpec: VisualSpec = { ...visual, aspectRatio: meta.aspectRatio };
       const visualSvg = generatePixelCardSvg(visualSpec, brand.name, platform);
+
+      let caption = copy.caption;
+      const cta = opts.ctaFooter?.trim();
+      if (cta && !caption.includes(cta)) caption = `${caption.trimEnd()}\n\n${cta}`;
+      const hashtags = [...copy.hashtags];
+      for (const tag of opts.extraHashtags ?? []) {
+        const norm = tag.startsWith('#') ? tag : `#${tag}`;
+        if (!hashtags.some((h) => h.toLowerCase() === norm.toLowerCase())) hashtags.push(norm);
+      }
 
       const now = new Date().toISOString();
       const scheduledAt =
@@ -387,10 +400,10 @@ export class StudioOrchestrator extends EventEmitter {
         trendReason: idea.trendReason,
         viralScore: idea.viralScore,
         hook: copy.hook,
-        caption: copy.caption,
+        caption,
         threadPosts: copy.threadPosts,
         videoScript: copy.videoScript,
-        hashtags: copy.hashtags,
+        hashtags,
         visualSpec,
         visualSvg,
         mediaAssetId: media.id,

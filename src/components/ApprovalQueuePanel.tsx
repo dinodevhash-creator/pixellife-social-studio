@@ -19,6 +19,7 @@ interface Props {
   onRevise: (id: string, feedback: string) => Promise<void>;
   onReject: (id: string) => Promise<void>;
   onUpdateCaption: (id: string, caption: string) => Promise<void>;
+  onApproveAll?: (postSpacingHours: number) => Promise<void>;
 }
 
 export const ApprovalQueuePanel: React.FC<Props> = ({
@@ -29,11 +30,14 @@ export const ApprovalQueuePanel: React.FC<Props> = ({
   onRevise,
   onReject,
   onUpdateCaption,
+  onApproveAll,
 }) => {
   const pendingItems = contents.filter((c) => c.status === 'pending_approval');
   const [revisionMap, setRevisionMap] = useState<Record<string, string>>({});
   const [editingCaption, setEditingCaption] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [approveAllSpacing, setApproveAllSpacing] = useState(6);
+  const [approvingAll, setApprovingAll] = useState(false);
 
   const runBusy = async (id: string, fn: () => Promise<void>) => {
     setBusyId(id);
@@ -61,6 +65,49 @@ export const ApprovalQueuePanel: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
+      {onApproveAll && pendingItems.length >= 1 && (
+        <div className="pixel-panel flex flex-col gap-2 border-[#2B2118] bg-[#E6F0F8] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 text-xs text-[#154566]">
+            <div className="font-bold">{pendingItems.length} konten menunggu persetujuan</div>
+            <div>Setujui semua sekaligus &amp; jadwalkan berurutan agar Raka upload otomatis.</div>
+          </div>
+          <div className="flex items-center gap-1.5 sm:shrink-0">
+            <select
+              id="select-approve-all-spacing"
+              className="pixel-input w-auto py-1 text-xs"
+              value={approveAllSpacing}
+              onChange={(e) => setApproveAllSpacing(Number(e.target.value))}
+            >
+              {[1, 3, 6, 12, 24].map((h) => (
+                <option key={h} value={h}>
+                  Tiap {h} jam
+                </option>
+              ))}
+            </select>
+            <button
+              id="btn-approve-all"
+              type="button"
+              disabled={approvingAll}
+              onClick={async () => {
+                setApprovingAll(true);
+                try {
+                  await onApproveAll(approveAllSpacing);
+                } finally {
+                  setApprovingAll(false);
+                }
+              }}
+              className="pixel-btn pixel-btn-primary flex-1 justify-center py-1.5 text-xs sm:flex-none"
+            >
+              {approvingAll ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CalendarCheck className="h-3.5 w-3.5" />
+              )}
+              <span>Jadwalkan Semua Berurutan</span>
+            </button>
+          </div>
+        </div>
+      )}
       {pendingItems.map((item) => {
         const meta = PLATFORM_META[item.platform];
         const captionDraft = editingCaption[item.id] ?? item.caption;

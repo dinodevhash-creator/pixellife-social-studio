@@ -412,6 +412,18 @@ export function App() {
                   await api.approveContent(id, scheduledAt);
                   showToast('Konten disetujui & masuk kalender tayang!');
                 }}
+                onApproveAll={async (postSpacingHours) => {
+                  try {
+                    const res = await api.approveAllPending(postSpacingHours);
+                    showToast(
+                      `${res.count} konten dijadwalkan berurutan tiap ${postSpacingHours} jam — Raka akan upload otomatis!`,
+                    );
+                  } catch (err) {
+                    showToast(
+                      `Gagal menjadwalkan semua: ${err instanceof Error ? err.message : 'Terjadi kesalahan.'}`,
+                    );
+                  }
+                }}
                 onPublishNow={async (id) => {
                   try {
                     await api.publishContent(id);

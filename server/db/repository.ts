@@ -7,6 +7,7 @@ import {
   type AgentState,
   type AnalyticsSnapshot,
   type AnalyticsSummary,
+  type AutoUploadConfig,
   type BrandProfile,
   type ContentItem,
   type ContentStatus,
@@ -14,6 +15,7 @@ import {
   type MediaAsset,
   type PlatformConnection,
   type PlatformId,
+  type ProcessedDriveFile,
   type PublishJob,
   type PublishMode,
 } from '../../shared/types.js';
@@ -865,6 +867,109 @@ export class StudioRepository {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
       .run(key, value);
+  }
+
+  // Auto-Upload (ready-made content) config & anti-duplicate history
+  getAutoUploadConfig(): AutoUploadConfig {
+    const defaults: AutoUploadConfig = {
+      enabled: false,
+      driveFolderUrl: '',
+      platforms: ['youtube_shorts'],
+      actionMode: 'schedule_drip',
+      postSpacingHours: 6,
+      checkIntervalMin: 15,
+      maxPerSync: 3,
+      autoFixVertical: true,
+      briefHint: '',
+      defaultHashtags: '',
+      ctaFooter: '',
+      lastSyncAt: null,
+      lastSyncSummary: null,
+      lastSyncError: null,
+    };
+    const raw = this.getSetting('auto_upload_config');
+    if (!raw) return defaults;
+    try {
+      const parsed = JSON.parse(raw) as Partial<AutoUploadConfig>;
+      const merged = { ...defaults, ...parsed };
+      if (!Array.isArray(merged.platforms) || merged.platforms.length === 0) {
+        merged.platforms = defaults.platforms;
+      }
+      return merged;
+    } catch {
+      return defaults;
+    }
+  }
+
+  saveAutoUploadConfig(patch: Partial<AutoUploadConfig>): AutoUploadConfig {
+    const next: AutoUploadConfig = { ...this.getAutoUploadConfig(), ...patch };
+    this.setSetting('auto_upload_config', JSON.stringify(next));
+    return next;
+  }
+
+  isDriveFileProcessed(driveFileId: string): boolean {
+    const row = this.db
+      .prepare('SELECT 1 AS hit FROM processed_drive_files WHERE drive_file_id = ?')
+      .get(driveFileId) as { hit: number } | undefined;
+    return Boolean(row);
+  }
+
+  markDriveFileProcessed(entry: ProcessedDriveFile): ProcessedDriveFile {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO processed_drive_files
+          (drive_file_id, folder_id, filename, media_asset_id, status, processed_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.driveFileId,
+        entry.folderId,
+        entry.filename,
+        entry.mediaAssetId ?? null,
+        entry.status,
+        entry.processedAt,
+      );
+    return entry;
+  }
+
+  listProcessedDriveFiles(limit = 30): ProcessedDriveFile[] {
+    const rows = this.db
+      .prepare('SELECT * FROM processed_drive_files ORDER BY processed_at DESC LIMIT ?')
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      driveFileId: String(r.drive_file_id),
+      folderId: String(r.folder_id ?? ''),
+      filename: String(r.filename),
+      mediaAssetId: r.media_asset_id ? String(r.media_asset_id) : null,
+      status: String(r.status),
+      processedAt: String(r.processed_at),
+    }));
+  }
+
+  deleteProcessedDriveFile(driveFileId: string): boolean {
+    const res = this.db
+      .prepare('DELETE FROM processed_drive_files WHERE drive_file_id = ?')
+      .run(driveFileId);
+    return Number(res.changes) > 0;
+  }
+
+  getLatestScheduledAt(): string | null {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(scheduled_at) AS latest FROM content_items
+         WHERE status = 'scheduled' AND scheduled_at IS NOT NULL`,
+      )
+      .get() as { latest: string | null } | undefined;
+    return row?.latest ? String(row.latest) : null;
+  }
+
+  listPendingApprovalContents(): ContentItem[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM content_items WHERE status = 'pending_approval' ORDER BY created_at ASC",
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapContentRow(r));
   }
 
   private getEnvTokenForPlatform(platform: PlatformId): string | null {
