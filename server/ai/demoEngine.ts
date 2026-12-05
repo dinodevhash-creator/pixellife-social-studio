@@ -10,6 +10,7 @@ import type {
   AnalyticsInsightResult,
   AutoReplyResult,
   PlatformCopyResult,
+  QuickBriefResult,
   TrendIdea,
   VisualConceptResult,
 } from './schemas.js';
@@ -331,6 +332,120 @@ export class LocalDemoAIEngine {
         'Ubah pertanyaan audiens dari Inbox Auto-Reply menjadi ide script video pendek 30 detik untuk TikTok & YouTube Shorts.',
         'Jadwalkan publikasi utama di jam santai pagi (08:30–10:00) atau sore (17:00–19:00) untuk memaksimalkan save & komentar.',
       ],
+    };
+  }
+
+  parseQuickBriefFromPrompt(prompt: string, currentBrand: BrandProfile): QuickBriefResult {
+    // Strip URLs (in case user pasted a Google Drive link directly inside the prompt)
+    const withoutUrls = prompt.replace(/https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim();
+    const cleanPrompt = withoutUrls || prompt.trim() || currentBrand.niche;
+    const lower = cleanPrompt.toLowerCase();
+
+    // Detect explicit @handle mention (preserve currentBrand.handle otherwise!)
+    const handleMatch = cleanPrompt.match(/(?:^|\s)(@[a-zA-Z0-9._-]{2,40})/);
+    const explicitHandle = handleMatch?.[1];
+
+    // Detect language (Indonesian vs English)
+    const idMarkers = [
+      'buat', 'bikin', 'untuk', 'tentang', 'dengan', 'konten', 'santai', 'lucu',
+      'edukasi', 'promo', 'anak', 'muda', 'karyawan', 'umkm', 'yang', 'dari',
+      'dan', 'video', 'singkat', 'harian', 'tips', 'gaya', 'bahasa', 'indonesia',
+    ];
+    const enMarkers = [
+      'create', 'make', 'about', 'for', 'with', 'audience', 'casual', 'funny',
+      'professional', 'educational', 'short', 'daily', 'storytelling', 'english',
+      'marketing', 'tutorial', 'creators', 'brand', 'showcase',
+    ];
+    const words = lower.split(/[^a-z0-9-]+/).filter(Boolean);
+    const idScore = words.filter((w) => idMarkers.includes(w)).length;
+    const enScore = words.filter((w) => enMarkers.includes(w)).length;
+    const language: 'id' | 'en' =
+      lower.includes('bahasa inggris') || lower.includes('in english')
+        ? 'en'
+        : lower.includes('bahasa indonesia')
+          ? 'id'
+          : enScore > 0 && (idScore === 0 || enScore >= idScore + 2)
+            ? 'en'
+            : 'id';
+    const isEn = language === 'en';
+
+    // Detect tone of voice
+    let toneOfVoice = currentBrand.toneOfVoice;
+    if (/(lucu|humor|komedi|receh|funny|witty|playful|memorable)/.test(lower)) {
+      toneOfVoice = isEn ? 'Witty, playful & relatable' : 'Lucu, santai & relatable';
+    } else if (/(profesional|formal|bisnis|elegan|corporate|b2b|professional|executive)/.test(lower)) {
+      toneOfVoice = isEn ? 'Professional, concise & credible' : 'Profesional, ringkas & kredibel';
+    } else if (/(edukasi|edukatif|tips|tutorial|panduan|cara|how-to|educational|guide)/.test(lower)) {
+      toneOfVoice = isEn ? 'Educational, practical & easy to follow' : 'Edukatif, praktis & mudah dipahami';
+    } else if (/(promo|diskon|jualan|launch|penawaran|produk|sale|offer|review|showcase)/.test(lower)) {
+      toneOfVoice = isEn ? 'Persuasive, energetic & clear' : 'Persuasif, energik & to-the-point';
+    } else if (/(cerita|storytelling|vlog|santai|cozy|harian|casual|warm|daily)/.test(lower)) {
+      toneOfVoice = isEn ? 'Warm, cozy storytelling & authentic' : 'Hangat, storytelling santai & personal';
+    }
+
+    // Detect target audience
+    let targetAudience = currentBrand.targetAudience;
+    if (/(gen[\s-]?z|anak muda|mahasiswa|pelajar|remaja|young adult)/.test(lower)) {
+      targetAudience = isEn ? 'Gen-Z & active short-video viewers' : 'Gen-Z & anak muda aktif di media sosial';
+    } else if (/(umkm|pebisnis|founder|entrepreneur|bisnis|jualan|business owner|smb)/.test(lower)) {
+      targetAudience = isEn ? 'Small business owners, founders & creators' : 'Pemilik UMKM, pebisnis & kreator digital';
+    } else if (/(pekerja|karyawan|kantoran|wfh|remote|profesional|worker|office)/.test(lower)) {
+      targetAudience = isEn ? 'Young professionals & busy remote workers' : 'Pekerja muda & profesional sibuk';
+    } else if (/(ibu|orang tua|keluarga|parenting|rumah tangga|family|parents)/.test(lower)) {
+      targetAudience = isEn ? 'Young families & modern parents' : 'Keluarga muda & orang tua modern';
+    } else if (/(gamer|gaming|tech|developer|coding|ai|gadget|software)/.test(lower)) {
+      targetAudience = isEn ? 'Tech enthusiasts, gamers & digital creators' : 'Tech enthusiast, kreator & komunitas digital';
+    } else if (/(kopi|kuliner|makanan|minuman|cafe|coffee|food|foodie)/.test(lower)) {
+      targetAudience = isEn ? 'Coffee lovers & culinary explorers' : 'Pecinta kopi, kuliner & gaya hidup santai';
+    }
+
+    // Strip common command prefixes to derive crisp niche & topicHint
+    const strippedTopic = cleanPrompt
+      .replace(
+        /^(tolong\s+)?(buatkan|buat|bikin|bikinkan|produksi|generate|create|make)\s+(konten|video|shorts|reels|tiktok|postingan|post)?\s*(tentang|soal|untuk|about|for)?\s*/i,
+        '',
+      )
+      .replace(/@[a-zA-Z0-9._-]{2,40}/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const rawTopic = strippedTopic.length >= 3 ? strippedTopic : cleanPrompt;
+    const topicHint = rawTopic.charAt(0).toUpperCase() + rawTopic.slice(1, 160);
+    const niche = rawTopic.split(/[.,;\n]/)[0].trim().slice(0, 140) || currentBrand.niche;
+    const capitalizedNiche = niche.charAt(0).toUpperCase() + niche.slice(1);
+
+    // Build 3-4 concise content pillars
+    const pillarCandidates = new Set<string>();
+    const shortFocus = capitalizedNiche.split(/\s+/).slice(0, 4).join(' ');
+    if (shortFocus.length >= 2) pillarCandidates.add(shortFocus);
+    if (/(tips|edukasi|tutorial|cara|guide)/.test(lower)) {
+      pillarCandidates.add(isEn ? 'Quick Practical Tips' : 'Tips Praktis 30 Detik');
+    }
+    if (/(review|showcase|produk|unboxing|demo)/.test(lower)) {
+      pillarCandidates.add(isEn ? 'Product Showcase & Review' : 'Review & Showcase Produk');
+    }
+    if (/(promo|diskon|jualan|offer)/.test(lower)) {
+      pillarCandidates.add(isEn ? 'Special Offers & CTA' : 'Promo & Penawaran Spesial');
+    }
+    if (/(story|cerita|bts|behind|vlog|harian|daily)/.test(lower)) {
+      pillarCandidates.add(isEn ? 'Behind The Scenes' : 'Behind The Scenes');
+    }
+    const defaults = isEn
+      ? ['Short Video Hooks', 'Audience Q&A', 'Daily Highlights']
+      : ['Tips Praktis', 'Storytelling Singkat', 'Highlight Harian'];
+    for (const d of defaults) {
+      if (pillarCandidates.size >= 4) break;
+      pillarCandidates.add(d);
+    }
+
+    return {
+      niche: capitalizedNiche,
+      targetAudience,
+      toneOfVoice,
+      language,
+      contentPillars: Array.from(pillarCandidates).slice(0, 5),
+      topicHint,
+      ...(explicitHandle ? { handle: explicitHandle } : {}),
     };
   }
 }

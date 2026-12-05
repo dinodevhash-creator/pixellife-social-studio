@@ -5,7 +5,8 @@ import cors from 'cors';
 import express, { type Express, type Request, type Response } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
-import { ALL_PLATFORMS, type PlatformId, type StudioEvent } from '../shared/types.js';
+import { ALL_PLATFORMS, type ContentItem, type MediaAsset, type PlatformId, type PublishJob, type StudioEvent } from '../shared/types.js';
+import type { FetchLike } from './adapters/live/types.js';
 import { PlatformAdapterRegistry } from './adapters/registry.js';
 import { queryTikTokCreatorInfo } from './adapters/live/tiktok.js';
 import { StudioOrchestrator } from './agents/orchestrator.js';
@@ -24,6 +25,7 @@ import { getLastFfmpegError, probeMedia, runFfmpeg } from './video/ffmpegUtils.j
 import {
   downloadGoogleDriveFile,
   extractDriveFileId,
+  isDriveFolderUrl,
   listGoogleDriveVideos,
 } from './video/googleDrive.js';
 import { generatePixelCardSvg } from './visuals/pixelCardGenerator.js';
@@ -58,6 +60,7 @@ export function createStudioApp(opts?: {
   stepDelayMs?: number;
   apiKey?: string;
   accessPassword?: string;
+  driveFetchFn?: FetchLike;
 }): AppContext {
   const db = createDatabase(opts?.dbPath);
   const repo = new StudioRepository(db);
@@ -528,6 +531,219 @@ export function createStudioApp(opts?: {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Gagal mengimpor file dari Google Drive.',
+      });
+    }
+  });
+
+  // 1-Click Quick Produce: Free-text prompt + optional Google Drive file/folder link
+  app.post('/api/pipeline/quick-produce', async (req, res) => {
+    const schema = z.object({
+      prompt: z.string().trim().min(3, 'Tulis prompt singkat minimal 3 karakter.').max(1200),
+      driveUrl: z.string().trim().max(600).optional().default(''),
+      platforms: z.array(PlatformEnum).min(1).optional(),
+      actionMode: z.enum(['approval', 'schedule', 'publish_now']).optional().default('approval'),
+      autoConvert916: z.boolean().optional().default(true),
+    });
+
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Input Produksi 1-Klik tidak valid.',
+      });
+      return;
+    }
+
+    const { prompt, actionMode, autoConvert916 } = parsed.data;
+    // Also detect if user pasted a Google Drive link directly inside the prompt box
+    let effectiveDriveUrl = parsed.data.driveUrl.trim();
+    if (!effectiveDriveUrl) {
+      const embeddedDrive = prompt.match(/https?:\/\/drive\.google\.com\/\S+/i);
+      if (embeddedDrive?.[0]) {
+        effectiveDriveUrl = embeddedDrive[0].replace(/[),.;]+$/, '');
+      }
+    }
+
+    try {
+      const currentBrand = repo.getBrand();
+      const targetPlatforms: PlatformId[] =
+        parsed.data.platforms && parsed.data.platforms.length > 0
+          ? parsed.data.platforms
+          : currentBrand.activePlatforms.length > 0
+            ? currentBrand.activePlatforms
+            : ['youtube_shorts'];
+
+      const { brief, usedProvider } = await ai.parseQuickBriefFromPrompt(prompt, currentBrand);
+
+      const updatedBrand = repo.updateBrand({
+        niche: brief.niche,
+        targetAudience: brief.targetAudience,
+        toneOfVoice: brief.toneOfVoice,
+        language: brief.language,
+        contentPillars: brief.contentPillars,
+        activePlatforms: targetPlatforms,
+        ...(brief.brandName ? { name: brief.brandName } : {}),
+        ...(brief.handle ? { handle: brief.handle } : {}),
+      });
+
+      repo.addLog(
+        null,
+        'Nara',
+        'info',
+        'quick_brief_parsed',
+        `Brief 1-Klik dibaca (${usedProvider === 'gemini' ? 'Gemini AI' : 'Smart Parser'}): "${brief.topicHint}" untuk ${targetPlatforms.length} platform.`,
+      );
+
+      let mediaAsset: MediaAsset | null = null;
+      let autoConverted916 = false;
+      let usedDriveMethod: 'oauth' | 'public_link' | 'folder_oauth' | null = null;
+      let driveSourceName: string | null = null;
+      let contents: ContentItem[] = [];
+      let jobs: PublishJob[] = [];
+
+      if (effectiveDriveUrl) {
+        const extractedId = extractDriveFileId(effectiveDriveUrl);
+        if (!extractedId) {
+          res.status(400).json({
+            error:
+              'Format link Google Drive tidak dikenali. Tempel URL file video (drive.google.com/file/d/...) atau folder (drive.google.com/drive/folders/...).',
+          });
+          return;
+        }
+
+        const token = await getFreshGoogleToken();
+        const isFolder = isDriveFolderUrl(effectiveDriveUrl);
+        let targetFileId = extractedId;
+        let preferredName: string | undefined;
+
+        if (isFolder) {
+          if (!token) {
+            res.status(400).json({
+              error:
+                'Link Folder Google Drive memerlukan koneksi Google OAuth (Settings → YouTube Shorts / Google Drive). Atau tempel link langsung ke file video yang dibagikan "Anyone with the link".',
+            });
+            return;
+          }
+          const folderVideos = await listGoogleDriveVideos(token, {
+            folder: effectiveDriveUrl,
+            pageSize: 10,
+            fetchFn: opts?.driveFetchFn,
+          });
+          if (folderVideos.length === 0) {
+            res.status(400).json({
+              error:
+                'Tidak ditemukan file video (MP4/MOV/WebM) di dalam folder Google Drive tersebut.',
+            });
+            return;
+          }
+          targetFileId = folderVideos[0].id;
+          preferredName = folderVideos[0].name;
+        }
+
+        const downloaded = await downloadGoogleDriveFile({
+          fileId: targetFileId,
+          destDir: orchestrator.mediaDir,
+          preferredName,
+          accessToken: token,
+          fetchFn: opts?.driveFetchFn,
+        });
+
+        const uploadedAsset = await orchestrator.registerUploadedVideo({
+          filename: downloaded.filename,
+          originalName: downloaded.originalName,
+          mimeType: downloaded.mimeType,
+        });
+
+        usedDriveMethod = isFolder ? 'folder_oauth' : downloaded.method;
+        driveSourceName = uploadedAsset.originalName;
+        mediaAsset = uploadedAsset;
+
+        repo.addLog(
+          null,
+          'Sora',
+          'success',
+          'gdrive_imported',
+          `Video "${uploadedAsset.originalName}" diimpor via Produksi 1-Klik (${
+            isFolder
+              ? 'Folder Drive OAuth'
+              : downloaded.method === 'oauth'
+                ? 'Drive OAuth'
+                : 'Public Link'
+          }).`,
+        );
+
+        const needsShortsTrim =
+          targetPlatforms.includes('youtube_shorts') && uploadedAsset.durationSec > 59;
+        const needsVertical = uploadedAsset.aspectRatio !== '9:16';
+
+        if (autoConvert916 && (needsVertical || needsShortsTrim) && (await orchestrator.ensureFfmpegStatus())) {
+          try {
+            mediaAsset = await orchestrator.transformVideo(uploadedAsset.id, {
+              targetAspect: needsVertical ? '9:16_blur' : 'keep',
+              ...(needsShortsTrim ? { trimStartSec: 0, trimDurationSec: 59 } : {}),
+            });
+            autoConverted916 = true;
+          } catch (transformErr) {
+            console.warn('[quick-produce] Auto 9:16 transform skipped:', transformErr);
+          }
+        }
+
+        const distResult = await orchestrator.distributeVideoToPlatforms({
+          mediaAssetId: mediaAsset.id,
+          platforms: targetPlatforms,
+          topicHint: brief.topicHint,
+          actionMode,
+          publishNow: actionMode === 'publish_now',
+        });
+        contents = distResult.contents;
+        jobs = distResult.jobs;
+      } else {
+        const created = await orchestrator.runContentCycle({
+          platforms: targetPlatforms,
+          topicHint: brief.topicHint,
+        });
+
+        if (actionMode === 'approval') {
+          contents = created.map((item) =>
+            item.status === 'pending_approval'
+              ? item
+              : repo.updateContent(item.id, { status: 'pending_approval', scheduledAt: null }),
+          );
+        } else if (actionMode === 'schedule') {
+          contents = created.map((item, idx) =>
+            item.status === 'scheduled'
+              ? item
+              : orchestrator.approveAndSchedule(
+                  item.id,
+                  new Date(Date.now() + (idx + 1) * 15 * 60_000).toISOString(),
+                ),
+          );
+        } else {
+          for (const item of created) {
+            const { content: pubContent, job } = await orchestrator.publishContentWithJob(item.id);
+            contents.push(pubContent);
+            jobs.push(job);
+            if (!mediaAsset && pubContent.mediaAssetId) {
+              mediaAsset = repo.getMediaAsset(pubContent.mediaAssetId) ?? null;
+            }
+          }
+        }
+      }
+
+      orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+      res.status(201).json({
+        brand: updatedBrand,
+        brief,
+        mediaAsset,
+        autoConverted916,
+        usedDriveMethod,
+        driveSourceName,
+        actionMode,
+        contents,
+        jobs,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Produksi 1-Klik gagal diproses.',
       });
     }
   });

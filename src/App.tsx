@@ -329,6 +329,36 @@ export function App() {
                 onRunCustomCycle={async (platforms, topicHint) => {
                   await handleRunCycle(platforms, topicHint || undefined);
                 }}
+                onQuickProduce={async (opts) => {
+                  try {
+                    const res = await api.quickProduce(opts);
+                    const drivePart = res.driveSourceName
+                      ? ` • Video Drive "${res.driveSourceName}"${res.autoConverted916 ? ' (auto 9:16)' : ''}`
+                      : '';
+                    const destLabel =
+                      res.actionMode === 'publish_now'
+                        ? 'dipublikasikan'
+                        : res.actionMode === 'schedule'
+                          ? 'dijadwalkan di Calendar'
+                          : 'masuk Approval Queue';
+                    showToast(
+                      `Produksi 1-Klik selesai! ${res.contents.length} konten ${destLabel}${drivePart}.`,
+                    );
+                    if (res.actionMode === 'approval') {
+                      setActiveTab('approval');
+                    } else if (res.actionMode === 'schedule') {
+                      setActiveTab('calendar');
+                    } else {
+                      setActiveTab(res.jobs.length > 0 ? 'video' : 'feed');
+                    }
+                    return res;
+                  } catch (err) {
+                    const msg =
+                      err instanceof Error ? err.message : 'Produksi 1-Klik gagal diproses.';
+                    showToast(`Gagal: ${msg}`);
+                    throw err;
+                  }
+                }}
               />
             )}
 

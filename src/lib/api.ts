@@ -9,6 +9,8 @@ import type {
   PlatformId,
   PublishJob,
   PublishMode,
+  QuickProduceActionMode,
+  QuickProduceResponse,
   StudioEvent,
   StudioStateSnapshot,
   TikTokCreatorInfo,
@@ -63,6 +65,68 @@ export const api = {
     return request<{ items: ContentItem[]; count: number }>('/api/pipeline/run', {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
+    });
+  },
+
+  quickProduce: async (opts: {
+    prompt: string;
+    driveUrl?: string;
+    platforms?: PlatformId[];
+    actionMode?: QuickProduceActionMode;
+    autoConvert916?: boolean;
+  }): Promise<QuickProduceResponse> => {
+    if (useStandalone) {
+      if (opts.driveUrl?.trim()) {
+        throw new Error(
+          'Import video dari link Google Drive membutuhkan Full-Stack Server (Fly.io / lokal).',
+        );
+      }
+      const cleanTopic = opts.prompt.trim().slice(0, 140);
+      const updatedBrand = standaloneEngine.updateBrand({
+        niche: cleanTopic,
+        ...(opts.platforms && opts.platforms.length > 0
+          ? { activePlatforms: opts.platforms }
+          : {}),
+      });
+      const res = await standaloneEngine.runPipeline({
+        platforms: opts.platforms,
+        topicHint: cleanTopic,
+      });
+      const actionMode = opts.actionMode ?? 'approval';
+      const contents = await Promise.all(
+        res.items.map(async (item) => {
+          if (actionMode === 'schedule') {
+            return standaloneEngine.approveContent(item.id);
+          }
+          if (actionMode === 'publish_now') {
+            return standaloneEngine.publishContent(item.id);
+          }
+          return item;
+        }),
+      );
+      return {
+        brand: updatedBrand,
+        brief: {
+          niche: updatedBrand.niche,
+          targetAudience: updatedBrand.targetAudience,
+          toneOfVoice: updatedBrand.toneOfVoice,
+          language: updatedBrand.language,
+          contentPillars: updatedBrand.contentPillars,
+          topicHint: cleanTopic,
+        },
+        mediaAsset: null,
+        autoConverted916: false,
+        usedDriveMethod: null,
+        driveSourceName: null,
+        actionMode,
+        contents,
+        jobs: [],
+      };
+    }
+
+    return request<QuickProduceResponse>('/api/pipeline/quick-produce', {
+      method: 'POST',
+      body: JSON.stringify(opts),
     });
   },
 

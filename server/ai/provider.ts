@@ -12,11 +12,13 @@ import {
   AnalyticsInsightSchema,
   AutoReplySchema,
   PlatformCopySchema,
+  QuickBriefSchema,
   TrendIdeasResponseSchema,
   VisualConceptSchema,
   type AnalyticsInsightResult,
   type AutoReplyResult,
   type PlatformCopyResult,
+  type QuickBriefResult,
   type TrendIdea,
   type VisualConceptResult,
 } from './schemas.js';
@@ -249,6 +251,62 @@ Return strictly valid JSON:
     }
     return {
       insight: this.demo.generateAnalyticsInsight(brand, summary),
+      usedProvider: 'demo',
+    };
+  }
+
+  async parseQuickBriefFromPrompt(
+    userPrompt: string,
+    currentBrand: BrandProfile,
+  ): Promise<{ brief: QuickBriefResult; usedProvider: 'gemini' | 'demo' }> {
+    const hasExplicitHandle = /(?:^|\s)@[a-zA-Z0-9._-]{2,40}/.test(userPrompt);
+
+    if (this.shouldUseGemini()) {
+      try {
+        const prompt = `You are Nara, Brand Strategist in PixelLife Social Studio.
+Parse the user's free-text 1-click brief into a clean Brand Persona & campaign topic JSON.
+
+Current Brand (for fallback context only):
+- Name: ${currentBrand.name}
+- Handle: ${currentBrand.handle}
+- Niche: ${currentBrand.niche}
+- Audience: ${currentBrand.targetAudience}
+- Tone: ${currentBrand.toneOfVoice}
+- Language: ${currentBrand.language}
+
+User 1-Click Prompt:
+"""
+${userPrompt.replace(/https?:\/\/\S+/gi, '[link]').trim()}
+"""
+
+Rules:
+- Detect language ("id" for Indonesian, "en" for English) matching the user's prompt.
+- Extract a sharp "niche", "targetAudience", "toneOfVoice", 3-4 concise "contentPillars", and a catchy "topicHint" for today's video/content.
+- NEVER include "handle" unless the user explicitly wrote an @handle in their prompt.
+- Only include "brandName" if the user explicitly named a new brand/channel.
+
+Return strictly valid JSON:
+{
+  "niche": "concise niche",
+  "targetAudience": "target audience",
+  "toneOfVoice": "tone of voice",
+  "language": "id",
+  "contentPillars": ["Pillar 1", "Pillar 2", "Pillar 3"],
+  "topicHint": "specific video/content topic from the prompt"
+}`;
+        const parsed = await this.gemini.generateJson(prompt, QuickBriefSchema);
+        const safeBrief: QuickBriefResult = {
+          ...parsed,
+          handle: hasExplicitHandle ? parsed.handle : undefined,
+        };
+        return { brief: safeBrief, usedProvider: 'gemini' };
+      } catch (err) {
+        console.warn('[AIService] Gemini quick-brief parse failed, falling back to demo engine:', err);
+      }
+    }
+
+    return {
+      brief: this.demo.parseQuickBriefFromPrompt(userPrompt, currentBrand),
       usedProvider: 'demo',
     };
   }

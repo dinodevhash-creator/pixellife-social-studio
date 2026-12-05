@@ -359,6 +359,31 @@ export interface StudioEvent {
   timestamp: string;
 }
 
+export type QuickProduceActionMode = 'approval' | 'schedule' | 'publish_now';
+
+export interface QuickProduceBrief {
+  niche: string;
+  targetAudience: string;
+  toneOfVoice: string;
+  language: 'id' | 'en';
+  contentPillars: string[];
+  topicHint: string;
+  brandName?: string;
+  handle?: string;
+}
+
+export interface QuickProduceResponse {
+  brand: BrandProfile;
+  brief: QuickProduceBrief;
+  mediaAsset: MediaAsset | null;
+  autoConverted916: boolean;
+  usedDriveMethod: 'oauth' | 'public_link' | 'folder_oauth' | null;
+  driveSourceName: string | null;
+  actionMode: QuickProduceActionMode;
+  contents: ContentItem[];
+  jobs: PublishJob[];
+}
+
 export const PLATFORM_META: Record<
   PlatformId,
   {

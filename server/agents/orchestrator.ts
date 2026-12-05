@@ -335,6 +335,7 @@ export class StudioOrchestrator extends EventEmitter {
     platforms: PlatformId[];
     topicHint?: string;
     publishNow?: boolean;
+    actionMode?: 'approval' | 'schedule' | 'publish_now';
     scheduledAt?: string;
     tiktokOptions?: TikTokPostOptions;
   }): Promise<{ contents: ContentItem[]; jobs: PublishJob[] }> {
@@ -342,6 +343,8 @@ export class StudioOrchestrator extends EventEmitter {
     if (!media) throw new Error(`Media asset tidak ditemukan: ${opts.mediaAssetId}`);
     if (opts.platforms.length === 0) throw new Error('Pilih minimal 1 platform target.');
 
+    const mode: 'approval' | 'schedule' | 'publish_now' =
+      opts.actionMode ?? (opts.publishNow ? 'publish_now' : 'schedule');
     const brand = this.repo.getBrand();
     const topicBase = opts.topicHint?.trim() || media.originalName.replace(/\.[^.]+$/, '');
     const contents: ContentItem[] = [];
@@ -371,7 +374,7 @@ export class StudioOrchestrator extends EventEmitter {
 
       const now = new Date().toISOString();
       const scheduledAt =
-        !opts.publishNow
+        mode === 'schedule'
           ? opts.scheduledAt ?? new Date(Date.now() + (i + 1) * 15 * 60_000).toISOString()
           : null;
 
@@ -391,7 +394,7 @@ export class StudioOrchestrator extends EventEmitter {
         visualSpec,
         visualSvg,
         mediaAssetId: media.id,
-        status: opts.publishNow ? 'scheduled' : 'scheduled',
+        status: mode === 'approval' ? 'pending_approval' : 'scheduled',
         revisionNotes: null,
         scheduledAt,
         publishedAt: null,
@@ -405,7 +408,7 @@ export class StudioOrchestrator extends EventEmitter {
       this.repo.createContent(content);
       this.emitEvent('content_update', content);
 
-      if (opts.publishNow) {
+      if (mode === 'publish_now') {
         const { content: pubContent, job } = await this.publishContentWithJob(
           content.id,
           undefined,
@@ -430,9 +433,11 @@ export class StudioOrchestrator extends EventEmitter {
       bima,
       'success',
       'video_distributed',
-      opts.publishNow
+      mode === 'publish_now'
         ? `Video "${media.originalName}" disebar ke ${opts.platforms.length} platform.`
-        : `Video "${media.originalName}" dijadwalkan untuk ${opts.platforms.length} platform.`,
+        : mode === 'approval'
+          ? `Video "${media.originalName}" masuk Approval Queue untuk ${opts.platforms.length} platform.`
+          : `Video "${media.originalName}" dijadwalkan untuk ${opts.platforms.length} platform.`,
     );
     this.emitEvent('state_sync', this.getSnapshot());
     return { contents, jobs };

@@ -40,6 +40,15 @@ export function extractDriveFileId(input: string): string | null {
   return null;
 }
 
+/**
+ * Returns true if the Google Drive URL points to a folder (/folders/<ID>).
+ */
+export function isDriveFolderUrl(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  return /\/folders\/[a-zA-Z0-9_-]{10,}/.test(trimmed);
+}
+
 function escapeDriveQuery(str: string): string {
   return str.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }

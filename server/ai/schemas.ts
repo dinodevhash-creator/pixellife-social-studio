@@ -53,8 +53,20 @@ export const AnalyticsInsightSchema = z.object({
   bestPlatform: z.string(),
 });
 
+export const QuickBriefSchema = z.object({
+  niche: z.string().min(2).max(240),
+  targetAudience: z.string().min(2).max(240),
+  toneOfVoice: z.string().min(2).max(160),
+  language: z.enum(['id', 'en']),
+  contentPillars: z.array(z.string().min(1)).min(1).max(6),
+  topicHint: z.string().min(3).max(200),
+  brandName: z.string().min(1).max(80).optional(),
+  handle: z.string().min(2).max(60).optional(),
+});
+
 export type TrendIdea = z.infer<typeof TrendIdeaSchema>;
 export type PlatformCopyResult = z.infer<typeof PlatformCopySchema>;
 export type VisualConceptResult = z.infer<typeof VisualConceptSchema>;
 export type AutoReplyResult = z.infer<typeof AutoReplySchema>;
 export type AnalyticsInsightResult = z.infer<typeof AnalyticsInsightSchema>;
+export type QuickBriefResult = z.infer<typeof QuickBriefSchema>;
