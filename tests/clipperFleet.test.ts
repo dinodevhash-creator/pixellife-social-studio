@@ -393,4 +393,177 @@ describe('ClipOps — Multi-Account Clipper Auto-Uploader', () => {
     expect(metrics.runwayDays).toBe(3);
     expect(metrics.runwayStatus).toBe('healthy');
   });
+
+  it('generates and parses .xlsx and .csv metadata sheets and saves edited titles/descriptions via PATCH /api/content/:id', async () => {
+    const { app, repo } = createStudioApp({ dbPath: ':memory:', mediaDir: tmpDir, stepDelayMs: 0 });
+
+    // 1. Download official .xlsx template and parse it back via POST /api/clipper/parse-sheet
+    const tplRes = await request(app)
+      .get('/api/clipper/sheet-template')
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(tplRes.status).toBe(200);
+    expect(Buffer.isBuffer(tplRes.body)).toBe(true);
+    expect(tplRes.body.byteLength).toBeGreaterThan(1000);
+
+    const parsedXlsx = await request(app)
+      .post('/api/clipper/parse-sheet')
+      .attach('sheet', tplRes.body, {
+        filename: 'daftar_judul.xlsx',
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+    expect(parsedXlsx.status).toBe(200);
+    expect(parsedXlsx.body.count).toBe(2);
+    expect(parsedXlsx.body.rows[0].filename).toBe('klip_01.mp4');
+    expect(parsedXlsx.body.rows[0].title).toContain('Trik Fokus');
+
+    // 2. Also verify Indonesian semicolon-delimited CSV parsing
+    const csvBuf = Buffer.from(
+      'filename;judul;deskripsi;hashtags\nklip_a.mp4;Judul Unik A;Deskripsi khusus A;#shorts #unikA\n;Judul Unik B;Deskripsi khusus B;#shorts #unikB\n',
+      'utf8',
+    );
+    const parsedCsv = await request(app)
+      .post('/api/clipper/parse-sheet')
+      .attach('sheet', csvBuf, { filename: 'daftar.csv', contentType: 'text/csv' });
+    expect(parsedCsv.status).toBe(200);
+    expect(parsedCsv.body.rows).toHaveLength(2);
+    expect(parsedCsv.body.rows[0].title).toBe('Judul Unik A');
+    expect(parsedCsv.body.rows[1].description).toBe('Deskripsi khusus B');
+
+    // 3. Batch upload with per-file clipMeta (no Kopi Pixel / #PixelLifeStudio leaks!)
+    const acc = repo.createClipperAccount({
+      name: 'ShortAnyVid',
+      platform: 'youtube_shorts',
+      handle: '@shortanyvid',
+      niche: 'Fakta Unik',
+      defaultHashtags: '#shorts #fakta',
+    });
+
+    const batch = await request(app)
+      .post('/api/clipper/intake/batch')
+      .field('mode', 'single')
+      .field('accountIds', JSON.stringify([acc.id]))
+      .field('actionMode', 'schedule_slots')
+      .field('disableJitter', 'true')
+      .field(
+        'clipMeta',
+        JSON.stringify([
+          { title: 'Judul Pertama Custom', description: 'Deskripsi pertama custom', hashtags: '#shorts #satu' },
+          { title: 'Judul Kedua Custom', description: 'Deskripsi kedua custom', hashtags: '#shorts #dua' },
+        ]),
+      )
+      .attach('videos', verticalMp4, { filename: 'vid_01.mp4', contentType: 'video/mp4' })
+      .attach('videos', verticalMp4, { filename: 'vid_02.mp4', contentType: 'video/mp4' });
+
+    expect(batch.status).toBe(201);
+    const [c1, c2] = batch.body.contents as Array<{
+      id: string;
+      topic: string;
+      caption: string;
+      hashtags: string[];
+    }>;
+    expect(c1.topic).toBe('Judul Pertama Custom');
+    expect(c1.caption).toBe('Deskripsi pertama custom');
+    expect(c2.topic).toBe('Judul Kedua Custom');
+    expect(c2.caption).toBe('Deskripsi kedua custom');
+    expect(c1.caption).not.toMatch(/Kopi Pixel|Jangan scroll dulu/i);
+    expect(c1.hashtags).not.toContain('#PixelLifeStudio');
+
+    // 4. Edit topic (title) + caption via PATCH /api/content/:id and confirm persistence
+    const patchRes = await request(app)
+      .patch(`/api/content/${c1.id}`)
+      .send({
+        topic: 'Judul Baru Setelah Edit',
+        caption: 'Deskripsi baru setelah edit!',
+        hashtags: ['#shorts', '#edited'],
+      });
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.body.topic).toBe('Judul Baru Setelah Edit');
+    expect(patchRes.body.caption).toBe('Deskripsi baru setelah edit!');
+    expect(repo.getContent(c1.id)?.topic).toBe('Judul Baru Setelah Edit');
+  }, 30_000);
+
+  it('auto-reads an Excel/Google Sheet inside a Drive folder during syncAccountDrive', async () => {
+    const csvContent =
+      'filename,judul,deskripsi,hashtags\nclip_01.mp4,Judul Dari Sheet 1,Deskripsi Dari Sheet 1,#shorts #sheet1\n,Judul Dari Sheet 2,Deskripsi Dari Sheet 2,#shorts #sheet2\n';
+    const driveFiles = [
+      { id: '1VidTwo', name: 'clip_02.mp4' },
+      { id: '1VidOne', name: 'clip_01.mp4' },
+    ];
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.includes('/drive/v3/files?q=') && url.includes('spreadsheet')) {
+        return new Response(
+          JSON.stringify({
+            files: [
+              {
+                id: '1SheetMetaId',
+                name: 'daftar_judul_shorts',
+                mimeType: 'application/vnd.google-apps.spreadsheet',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/1SheetMetaId/export')) {
+        return new Response(csvContent, { status: 200, headers: { 'Content-Type': 'text/csv' } });
+      }
+      if (url.includes('/drive/v3/files?q=')) {
+        return new Response(
+          JSON.stringify({
+            files: driveFiles.map((f) => ({
+              id: f.id,
+              name: f.name,
+              mimeType: 'video/mp4',
+              size: String(verticalMp4.byteLength),
+            })),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      const metaMatch = url.match(/\/drive\/v3\/files\/([^?]+)\?fields=/);
+      if (metaMatch) {
+        const f = driveFiles.find((x) => x.id === decodeURIComponent(metaMatch[1]));
+        return new Response(
+          JSON.stringify({ id: f?.id, name: f?.name ?? 'clip.mp4', mimeType: 'video/mp4', size: '1000' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(new Uint8Array(verticalMp4), {
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4' },
+      });
+    };
+
+    const { app, repo } = createStudioApp({
+      dbPath: ':memory:',
+      mediaDir: tmpDir,
+      stepDelayMs: 0,
+      driveFetchFn: mockFetch,
+    });
+    repo.saveMasterGoogleDriveSecrets({ accessToken: 'fake-master-token', handle: '@master' });
+    const acc = repo.createClipperAccount({
+      name: 'Drive Sheet Channel',
+      platform: 'youtube_shorts',
+      handle: '@drivesheet',
+      driveFolderUrl: 'https://drive.google.com/drive/folders/1DriveWithSheet12345',
+      driveAuthSource: 'master',
+    });
+
+    const syncRes = await request(app)
+      .post(`/api/clipper/accounts/${acc.id}/sync-drive`)
+      .send({ disableJitter: true });
+    expect(syncRes.status).toBe(201);
+    expect(syncRes.body.contents).toHaveLength(2);
+    expect(syncRes.body.contents[0].topic).toBe('Judul Dari Sheet 1');
+    expect(syncRes.body.contents[0].caption).toBe('Deskripsi Dari Sheet 1');
+    expect(syncRes.body.contents[1].topic).toBe('Judul Dari Sheet 2');
+    expect(syncRes.body.contents[1].caption).toBe('Deskripsi Dari Sheet 2');
+    expect(syncRes.body.account.lastSyncSummary).toContain('daftar_judul_shorts');
+  }, 30_000);
 });

@@ -1050,6 +1050,7 @@ export class StudioRepository {
     maxPerSync?: number;
     autoFixVertical?: boolean;
     titlePrefix?: string;
+    descriptionTemplate?: string;
     briefHint?: string;
     defaultHashtags?: string;
     ctaFooter?: string;
@@ -1077,9 +1078,9 @@ export class StudioRepository {
           mode, paused, config_json, posting_slots_json, timezone, jitter_minutes,
           max_posts_per_day, auto_watch_enabled, drive_folder_url, drive_auth_source,
           check_interval_min, max_per_sync, auto_fix_vertical, title_prefix,
-          brief_hint, default_hashtags, cta_footer, last_synced_at, last_sync_summary,
+          description_template, brief_hint, default_hashtags, cta_footer, last_synced_at, last_sync_summary,
           last_sync_error, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
       )
       .run(
         id,
@@ -1103,6 +1104,7 @@ export class StudioRepository {
         Math.max(1, Math.min(20, input.maxPerSync ?? 5)),
         input.autoFixVertical === false ? 0 : 1,
         input.titlePrefix?.trim() || '',
+        input.descriptionTemplate?.trim() || '',
         input.briefHint?.trim() || '',
         input.defaultHashtags?.trim() || '',
         input.ctaFooter?.trim() || '',
@@ -1139,6 +1141,7 @@ export class StudioRepository {
       maxPerSync: number;
       autoFixVertical: boolean;
       titlePrefix: string;
+      descriptionTemplate: string;
       briefHint: string;
       defaultHashtags: string;
       ctaFooter: string;
@@ -1198,7 +1201,7 @@ export class StudioRepository {
           posting_slots_json = ?, timezone = ?, jitter_minutes = ?, max_posts_per_day = ?,
           auto_watch_enabled = ?, drive_folder_url = ?, drive_auth_source = ?,
           check_interval_min = ?, max_per_sync = ?, auto_fix_vertical = ?,
-          title_prefix = ?, brief_hint = ?, default_hashtags = ?, cta_footer = ?,
+          title_prefix = ?, description_template = ?, brief_hint = ?, default_hashtags = ?, cta_footer = ?,
           last_synced_at = ?, last_sync_summary = ?, last_sync_error = ?, updated_at = ?
          WHERE id = ?`,
       )
@@ -1245,6 +1248,9 @@ export class StudioRepository {
             ? 1
             : 0,
         patch.titlePrefix !== undefined ? patch.titlePrefix.trim() : existing.titlePrefix,
+        patch.descriptionTemplate !== undefined
+          ? patch.descriptionTemplate.trim()
+          : existing.descriptionTemplate,
         patch.briefHint !== undefined ? patch.briefHint.trim() : existing.briefHint,
         patch.defaultHashtags !== undefined ? patch.defaultHashtags.trim() : existing.defaultHashtags,
         patch.ctaFooter !== undefined ? patch.ctaFooter.trim() : existing.ctaFooter,
@@ -1525,6 +1531,7 @@ export class StudioRepository {
       maxPerSync: Number(row.max_per_sync ?? 5),
       autoFixVertical: row.auto_fix_vertical === 0 ? false : true,
       titlePrefix: String(row.title_prefix || ''),
+      descriptionTemplate: String(row.description_template || ''),
       briefHint: String(row.brief_hint || ''),
       defaultHashtags: String(row.default_hashtags || ''),
       ctaFooter: String(row.cta_footer || ''),

@@ -208,6 +208,7 @@ function migrate(db: DatabaseSync): void {
       max_per_sync INTEGER NOT NULL DEFAULT 5,
       auto_fix_vertical INTEGER NOT NULL DEFAULT 1,
       title_prefix TEXT NOT NULL DEFAULT '',
+      description_template TEXT NOT NULL DEFAULT '',
       brief_hint TEXT NOT NULL DEFAULT '',
       default_hashtags TEXT NOT NULL DEFAULT '',
       cta_footer TEXT NOT NULL DEFAULT '',
@@ -245,6 +246,11 @@ function migrate(db: DatabaseSync): void {
   const jobCols = db.prepare('PRAGMA table_info(publish_jobs)').all() as Array<{ name: string }>;
   if (!jobCols.some((c) => c.name === 'account_id')) {
     db.exec('ALTER TABLE publish_jobs ADD COLUMN account_id TEXT;');
+  }
+
+  const accCols = db.prepare('PRAGMA table_info(clipper_accounts)').all() as Array<{ name: string }>;
+  if (!accCols.some((c) => c.name === 'description_template')) {
+    db.exec("ALTER TABLE clipper_accounts ADD COLUMN description_template TEXT NOT NULL DEFAULT '';");
   }
 
   // Performance indexes for fast snapshots & analytics counts

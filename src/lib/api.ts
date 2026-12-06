@@ -16,6 +16,7 @@ import type {
   GoogleAuthStatus,
   InteractionItem,
   MediaAsset,
+  MetadataSheetRow,
   PlatformConnection,
   PlatformId,
   ProcessedDriveFile,
@@ -627,6 +628,7 @@ export const api = {
     maxPerSync?: number;
     autoFixVertical?: boolean;
     titlePrefix?: string;
+    descriptionTemplate?: string;
     briefHint?: string;
     defaultHashtags?: string;
     ctaFooter?: string;
@@ -665,6 +667,7 @@ export const api = {
       maxPerSync: number;
       autoFixVertical: boolean;
       titlePrefix: string;
+      descriptionTemplate: string;
       briefHint: string;
       defaultHashtags: string;
       ctaFooter: string;
@@ -727,12 +730,29 @@ export const api = {
     );
   },
 
+  parseMetadataSheet: async (
+    file: File,
+  ): Promise<{ filename: string; count: number; rows: MetadataSheetRow[] }> => {
+    if (useStandalone) {
+      throw new Error('Import Excel/CSV hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    const form = new FormData();
+    form.append('sheet', file);
+    const res = await fetch('/api/clipper/parse-sheet', { method: 'POST', body: form });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(typeof body?.error === 'string' ? body.error : 'Gagal membaca file Excel/CSV.');
+    }
+    return res.json() as Promise<{ filename: string; count: number; rows: MetadataSheetRow[] }>;
+  },
+
   intakeBatchClips: async (
     files: File[],
     opts: {
       mode: ClipDistributionMode;
       accountIds: string[];
       actionMode: ClipIntakeActionMode;
+      clipMeta?: Array<{ title?: string; description?: string; hashtags?: string }>;
       overrideHashtags?: string;
       overrideCta?: string;
       overrideBrief?: string;
@@ -747,6 +767,7 @@ export const api = {
     form.append('mode', opts.mode);
     form.append('accountIds', JSON.stringify(opts.accountIds));
     form.append('actionMode', opts.actionMode);
+    if (opts.clipMeta) form.append('clipMeta', JSON.stringify(opts.clipMeta));
     if (opts.overrideHashtags !== undefined) form.append('overrideHashtags', opts.overrideHashtags);
     if (opts.overrideCta !== undefined) form.append('overrideCta', opts.overrideCta);
     if (opts.overrideBrief !== undefined) form.append('overrideBrief', opts.overrideBrief);
@@ -859,6 +880,7 @@ function buildStandaloneClipperFleet(): ClipperFleetSnapshot {
       maxPerSync: 5,
       autoFixVertical: true,
       titlePrefix: '',
+      descriptionTemplate: '',
       briefHint: 'Hook kuat 3 detik pertama',
       defaultHashtags: '#shorts #podcast #motivasi',
       ctaFooter: 'Subscribe untuk klip harian!',
@@ -903,6 +925,7 @@ function buildStandaloneClipperFleet(): ClipperFleetSnapshot {
       maxPerSync: 5,
       autoFixVertical: true,
       titlePrefix: '[CLUTCH]',
+      descriptionTemplate: '',
       briefHint: 'Singkat dan hype',
       defaultHashtags: '#fyp #gamingclips',
       ctaFooter: 'Follow buat momen GG tiap hari!',
@@ -947,6 +970,7 @@ function buildStandaloneClipperFleet(): ClipperFleetSnapshot {
       maxPerSync: 3,
       autoFixVertical: true,
       titlePrefix: '',
+      descriptionTemplate: '',
       briefHint: '',
       defaultHashtags: '#shorts #faktaunik',
       ctaFooter: '',

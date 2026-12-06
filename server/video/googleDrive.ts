@@ -402,3 +402,62 @@ export async function downloadGoogleDriveFile(opts: {
 
   return { filename, originalName, mimeType, sizeBytes, method };
 }
+
+/**
+ * Looks for an Excel (.xlsx), CSV (.csv), or Google Sheet inside the given Drive folder
+ * and parses it into per-video title/description/hashtag rows. Never throws on missing sheet.
+ */
+export async function fetchDriveFolderMetadataSheet(
+  accessToken: string,
+  folderUrl: string,
+  fetchFn?: FetchLike,
+): Promise<{ sheetName: string; rows: import('../../shared/types.js').MetadataSheetRow[] } | null> {
+  const fetcher = fetchFn ?? fetch;
+  const folderId = extractDriveFileId(folderUrl);
+  if (!folderId) return null;
+
+  const { parseMetadataSheetBuffer } = await import('./metadataSheet.js');
+  const q = [
+    `'${escapeDriveQuery(folderId)}' in parents`,
+    'trashed = false',
+    "(mimeType = 'application/vnd.google-apps.spreadsheet' or mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' or mimeType = 'text/csv' or name contains '.xlsx' or name contains '.csv')",
+  ].join(' and ');
+
+  const params = new URLSearchParams({
+    q,
+    orderBy: 'modifiedTime desc',
+    pageSize: '3',
+    fields: 'files(id,name,mimeType)',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+
+  const listRes = await fetcher(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!listRes.ok) return null;
+
+  const listData = (await listRes.json()) as {
+    files?: Array<{ id: string; name: string; mimeType: string }>;
+  };
+  const sheetFile = (listData.files ?? []).find((f) => !f.mimeType?.startsWith('video/'));
+  if (!sheetFile) return null;
+
+  const isGoogleSheet = sheetFile.mimeType === 'application/vnd.google-apps.spreadsheet';
+  const dlUrl = isGoogleSheet
+    ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sheetFile.id)}/export?mimeType=text/csv&supportsAllDrives=true`
+    : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(sheetFile.id)}?alt=media&supportsAllDrives=true`;
+
+  const dlRes = await fetcher(dlUrl, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!dlRes.ok) return null;
+
+  const buf = Buffer.from(await dlRes.arrayBuffer());
+  const rows = await parseMetadataSheetBuffer(
+    buf,
+    isGoogleSheet ? `${sheetFile.name}.csv` : sheetFile.name,
+  );
+  if (rows.length === 0) return null;
+  return { sheetName: sheetFile.name, rows };
+}

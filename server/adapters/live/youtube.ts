@@ -14,9 +14,23 @@ export async function publishYouTubeVideoLive(
   }
 
   const videoBuf = fs.readFileSync(ctx.mediaFilePath);
-  const titleBase = ctx.content.topic.slice(0, 88);
-  const title = titleBase.includes('#Shorts') ? titleBase : `${titleBase} #Shorts`;
-  const description = `${ctx.content.caption}\n\n${ctx.content.hashtags.join(' ')}`.trim();
+  const rawTitle = (ctx.content.topic || ctx.content.hook || 'YouTube Short').trim();
+  const hasShortsTag =
+    /#shorts\b/i.test(rawTitle) ||
+    /#shorts\b/i.test(ctx.content.caption) ||
+    ctx.content.hashtags.some((h) => /^#?shorts$/i.test(h.trim()));
+  const title = hasShortsTag
+    ? rawTitle.slice(0, 100)
+    : `${rawTitle.slice(0, 92)} #Shorts`.trim();
+
+  const captionClean = (ctx.content.caption || '').trim();
+  const missingHashtags = ctx.content.hashtags
+    .map((h) => (h.startsWith('#') ? h : `#${h}`))
+    .filter((h) => !captionClean.toLowerCase().includes(h.toLowerCase()));
+  const description = [captionClean, missingHashtags.join(' ')]
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
 
   ctx.onProgress?.(15);
 

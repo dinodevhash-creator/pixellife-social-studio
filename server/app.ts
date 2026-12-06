@@ -40,6 +40,10 @@ import {
   isDriveFolderUrl,
   listGoogleDriveVideos,
 } from './video/googleDrive.js';
+import {
+  buildMetadataTemplateXlsx,
+  parseMetadataSheetBuffer,
+} from './video/metadataSheet.js';
 import { generatePixelCardSvg } from './visuals/pixelCardGenerator.js';
 
 export interface AppContext {
@@ -1304,6 +1308,7 @@ export function createStudioApp(opts?: {
     maxPerSync: z.number().int().min(1).max(20).optional(),
     autoFixVertical: z.boolean().optional(),
     titlePrefix: z.string().max(80).optional(),
+    descriptionTemplate: z.string().max(1500).optional(),
     briefHint: z.string().max(500).optional(),
     defaultHashtags: z.string().max(300).optional(),
     ctaFooter: z.string().max(300).optional(),
@@ -1484,6 +1489,22 @@ export function createStudioApp(opts?: {
       return;
     }
 
+    let clipMeta: Array<{ title?: string; description?: string; hashtags?: string }> | undefined;
+    if (body.clipMeta) {
+      try {
+        const parsedMeta = JSON.parse(body.clipMeta);
+        if (Array.isArray(parsedMeta)) {
+          clipMeta = parsedMeta.map((m) => ({
+            title: typeof m?.title === 'string' ? m.title : undefined,
+            description: typeof m?.description === 'string' ? m.description : undefined,
+            hashtags: typeof m?.hashtags === 'string' ? m.hashtags : undefined,
+          }));
+        }
+      } catch {
+        // ignore malformed clipMeta
+      }
+    }
+
     try {
       const result = await clipperEngine.intakeBatchClips(
         files.map((f) => ({ filename: f.filename, originalName: f.originalname, mimetype: f.mimetype })),
@@ -1491,6 +1512,7 @@ export function createStudioApp(opts?: {
           mode: mode.data,
           accountIds,
           actionMode: actionMode.data,
+          clipMeta,
           overrideHashtags: body.overrideHashtags,
           overrideCta: body.overrideCta,
           overrideBrief: body.overrideBrief,
@@ -1502,6 +1524,58 @@ export function createStudioApp(opts?: {
       res.status(201).json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Batch intake gagal.' });
+    }
+  });
+
+  const sheetUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 },
+  });
+
+  app.get('/api/clipper/sheet-template', async (_req, res) => {
+    try {
+      const buf = await buildMetadataTemplateXlsx();
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="clipops-template-judul.xlsx"',
+      );
+      res.send(buf);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membuat template.' });
+    }
+  });
+
+  app.post('/api/clipper/parse-sheet', sheetUpload.single('sheet'), async (req, res) => {
+    const file = req.file;
+    if (!file || !file.buffer) {
+      res.status(400).json({ error: 'Unggah file Excel (.xlsx) atau CSV (.csv) pada field "sheet".' });
+      return;
+    }
+    try {
+      const rows = await parseMetadataSheetBuffer(
+        file.buffer,
+        file.originalname || file.mimetype || 'sheet.xlsx',
+      );
+      if (rows.length === 0) {
+        res.status(400).json({
+          error:
+            'Tidak ditemukan baris judul/deskripsi di file tersebut. Gunakan kolom "filename", "judul", "deskripsi", "hashtags".',
+        });
+        return;
+      }
+      res.json({
+        filename: file.originalname,
+        count: rows.length,
+        rows,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: `Gagal membaca file Excel/CSV: ${err instanceof Error ? err.message : 'Format tidak didukung.'}`,
+      });
     }
   });
 
@@ -1848,6 +1922,7 @@ export function createStudioApp(opts?: {
       return;
     }
     const schema = z.object({
+      topic: z.string().trim().min(1).max(120).optional(),
       hook: z.string().optional(),
       caption: z.string().optional(),
       hashtags: z.array(z.string()).optional(),
@@ -1879,6 +1954,7 @@ export function createStudioApp(opts?: {
 
     const updated = repo.updateContent(req.params.id, {
       ...parsed.data,
+      ...(parsed.data.topic && parsed.data.hook === undefined ? { hook: parsed.data.topic } : {}),
       visualSpec: nextSpec,
       visualSvg,
     });

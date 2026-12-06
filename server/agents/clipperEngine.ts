@@ -1,18 +1,19 @@
-import type {
-  ClipDistributionMode,
-  ClipIntakeActionMode,
-  ClipperAccount,
-  ClipperAccountMetrics,
-  ClipperAccountWithMetrics,
-  ClipperFleetSummary,
-  ClipperIntakeResult,
-  ClipperMatrixCell,
-  ClipperMatrixResponse,
-  ContentItem,
-  GoogleAuthStatus,
-  MediaAsset,
-  PublishJob,
-  RunwayStatus,
+import {
+  PLATFORM_META,
+  type ClipDistributionMode,
+  type ClipIntakeActionMode,
+  type ClipperAccount,
+  type ClipperAccountMetrics,
+  type ClipperAccountWithMetrics,
+  type ClipperFleetSummary,
+  type ClipperIntakeResult,
+  type ClipperMatrixCell,
+  type ClipperMatrixResponse,
+  type ContentItem,
+  type GoogleAuthStatus,
+  type MediaAsset,
+  type PublishJob,
+  type RunwayStatus,
 } from '../../shared/types.js';
 import type { FetchLike } from '../adapters/live/types.js';
 import {
@@ -20,14 +21,113 @@ import {
   refreshYouTubeAccessToken,
   resolveOAuthCreds,
 } from '../auth/oauth.js';
+import { makeId } from '../db/repository.js';
 import {
   checkGoogleDriveAuthStatus,
   downloadGoogleDriveFile,
   extractDriveFileId,
+  fetchDriveFolderMetadataSheet,
   listGoogleDriveVideos,
 } from '../video/googleDrive.js';
+import { matchSheetRowForVideo } from '../video/metadataSheet.js';
 import { cleanTitleFromFilename, parseExtraHashtags } from './autoUploader.js';
 import type { StudioOrchestrator } from './orchestrator.js';
+
+function stableHash(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+/**
+ * Resolves lightweight spintax blocks like `{Tonton sampai habis!|Bagian akhirnya pecah!}`
+ * deterministically per clip seed so every clip gets a distinct natural variation.
+ */
+export function resolveSpintax(template: string, seed: string): string {
+  let idx = 0;
+  return template.replace(/\{([^{}]+)\}/g, (full, inner: string) => {
+    if (!inner.includes('|')) return full;
+    const parts = inner.split('|').map((s) => s.trim()).filter(Boolean);
+    if (parts.length === 0) return '';
+    const pick = parts[stableHash(`${seed}#${idx++}`) % parts.length];
+    return pick;
+  });
+}
+
+const CLIPPER_DESC_TEMPLATES = [
+  '{judul}.{nicheLine} {Tonton sampai selesai biar gak kelewat intinya!|Simak sampai detik akhir!|Bagian akhirnya wajib ditonton!}',
+  '{judul} — {potongan momen terbaik hari ini|klip singkat yang langsung kena poinnya|highlight pilihan buat kamu}.{nicheLine}',
+  '{Setuju gak dengan poin di video ini?|Menurut kamu gimana soal ini?|Pernah ngalamin hal yang sama?} — {judul}.{nicheLine}',
+  '{judul}.{nicheLine} {Simpan video ini biar gampang dicari lagi nanti.|Jangan lupa like kalau relate!|Tulis pendapatmu di kolom komentar!}',
+  '{Klip singkat:|Highlight hari ini:|Cuplikan menarik:} {judul}.{nicheLine}',
+  '{judul} — {ringkas, padat, langsung paham!|langsung ke inti tanpa basa-basi!|cocok ditonton pas lagi santai!}{nicheLine}',
+];
+
+export function buildClipperMetadata(
+  account: ClipperAccount,
+  originalFilename: string,
+  opts?: {
+    customTitle?: string;
+    customDescription?: string;
+    customHashtags?: string;
+    overrideHashtags?: string;
+    overrideCta?: string;
+    overrideBrief?: string;
+  },
+): { title: string; description: string; hashtags: string[] } {
+  const cleanedName = cleanTitleFromFilename(originalFilename);
+  const autoTitle = account.titlePrefix.trim()
+    ? `${account.titlePrefix.trim()} ${cleanedName}`
+    : cleanedName;
+  const title = (opts?.customTitle?.trim() || autoTitle).slice(0, 100);
+  const seed = `${account.id}:${originalFilename}:${title}`;
+  const cta = (opts?.overrideCta?.trim() || account.ctaFooter.trim());
+  const niche = account.niche.trim();
+
+  let description = '';
+  if (opts?.customDescription?.trim()) {
+    description = resolveSpintax(opts.customDescription.trim(), seed);
+    if (opts.overrideCta?.trim() && !description.includes(opts.overrideCta.trim())) {
+      description = `${description}\n\n${opts.overrideCta.trim()}`;
+    }
+  } else if (account.descriptionTemplate.trim()) {
+    const filled = account.descriptionTemplate
+      .replace(/\{judul\}/gi, title)
+      .replace(/\{akun\}/gi, account.handle)
+      .replace(/\{niche\}/gi, niche)
+      .replace(/\{cta\}/gi, cta);
+    description = resolveSpintax(filled, seed).replace(/\n{3,}/g, '\n\n').trim();
+    if (cta && !account.descriptionTemplate.toLowerCase().includes('{cta}') && !description.includes(cta)) {
+      description = `${description}\n\n${cta}`;
+    }
+  } else {
+    const chosen = CLIPPER_DESC_TEMPLATES[stableHash(seed) % CLIPPER_DESC_TEMPLATES.length];
+    const nicheLine = niche ? ` (${niche})` : '';
+    const briefNote = (opts?.overrideBrief?.trim() || account.briefHint.trim());
+    const base = resolveSpintax(
+      chosen.replace(/\{judul\}/gi, title).replace(/\{nicheLine\}/g, nicheLine),
+      seed,
+    );
+    description = [base, briefNote, cta].filter(Boolean).join('\n\n').trim();
+  }
+
+  const hashtags = parseExtraHashtags(
+    [opts?.customHashtags, account.defaultHashtags, opts?.overrideHashtags]
+      .filter(Boolean)
+      .join(' '),
+  );
+  if (
+    account.platform === 'youtube_shorts' &&
+    !hashtags.some((h) => h.toLowerCase() === '#shorts')
+  ) {
+    hashtags.unshift('#shorts');
+  }
+
+  return { title, description, hashtags };
+}
 
 export function normalizePostingSlots(slots: string[]): string[] {
   const valid = slots
@@ -451,6 +551,9 @@ export class ClipperEngine {
       existingItems: ContentItem[];
       usedSlotKeys: Set<string>;
       usedDateCounts: Map<string, number>;
+      customTitle?: string;
+      customDescription?: string;
+      customHashtags?: string;
       overrideHashtags?: string;
       overrideCta?: string;
       overrideBrief?: string;
@@ -480,10 +583,14 @@ export class ClipperEngine {
       }
     }
 
-    const baseTitle = cleanTitleFromFilename(asset.originalName);
-    const topicHint = account.titlePrefix.trim()
-      ? `${account.titlePrefix.trim()} ${baseTitle}`
-      : baseTitle;
+    const { title, description, hashtags } = buildClipperMetadata(account, asset.originalName, {
+      customTitle: opts.customTitle,
+      customDescription: opts.customDescription,
+      customHashtags: opts.customHashtags,
+      overrideHashtags: opts.overrideHashtags,
+      overrideCta: opts.overrideCta,
+      overrideBrief: opts.overrideBrief,
+    });
 
     const scheduledAt =
       opts.actionMode === 'schedule_slots'
@@ -492,31 +599,61 @@ export class ClipperEngine {
             usedDateCounts: opts.usedDateCounts,
             disableJitter: opts.disableJitter,
           }).scheduledAt
-        : undefined;
+        : null;
 
-    const mergedHashtags = parseExtraHashtags(
-      [account.defaultHashtags, opts.overrideHashtags].filter(Boolean).join(' '),
-    );
-    const mergedCta = (opts.overrideCta?.trim() || account.ctaFooter.trim()) || undefined;
-    const mergedBrief = (opts.overrideBrief?.trim() || account.briefHint.trim()) || undefined;
-
-    const { contents, jobs } = await this.orchestrator.distributeVideoToPlatforms({
-      mediaAssetId: finalAsset.id,
-      platforms: [account.platform],
-      topicHint,
-      actionMode: opts.actionMode === 'publish_now' ? 'publish_now' : 'schedule',
-      scheduledAt,
-      briefHint: mergedBrief,
-      extraHashtags: mergedHashtags,
-      ctaFooter: mergedCta,
+    const now = new Date().toISOString();
+    const meta = PLATFORM_META[account.platform];
+    const item: ContentItem = {
+      id: makeId('cnt'),
+      brandId: this.repo.getBrand().id,
       accountId: account.id,
       accountHandle: account.handle,
+      platform: account.platform,
+      format: 'short_video',
+      topic: title,
+      trendReason: account.niche || 'Klip Siap Tayang',
+      viralScore: 90,
+      hook: title,
+      caption: description,
+      threadPosts: [],
+      videoScript: [],
+      hashtags,
+      visualSpec: {
+        theme: 'neon_night',
+        headline: title.slice(0, 48),
+        subheadline: description.slice(0, 80),
+        badgeText: meta.shortName,
+        mascotIcon: 'camera',
+        aspectRatio: meta.aspectRatio,
+        ctaText: account.ctaFooter || '',
+        accentColor: account.colorTag || meta.accentColor,
+      },
+      visualSvg: '',
+      mediaAssetId: finalAsset.id,
+      status: 'scheduled',
+      revisionNotes: null,
+      scheduledAt,
+      publishedAt: null,
+      externalPostId: null,
       publishMode: account.mode,
-    });
+      createdBy: `ClipOps (${account.handle})`,
+      createdAt: now,
+      updatedAt: now,
+    };
 
-    const content = contents[0];
-    if (content) opts.existingItems.push(content);
-    return { finalAsset, reencoded, content, jobs };
+    this.repo.createContent(item);
+    this.orchestrator.emitEvent('content_update', item);
+
+    let finalContent = item;
+    const jobs: PublishJob[] = [];
+    if (opts.actionMode === 'publish_now') {
+      const pub = await this.orchestrator.publishContentWithJob(item.id);
+      finalContent = pub.content;
+      jobs.push(pub.job);
+    }
+
+    opts.existingItems.push(finalContent);
+    return { finalAsset, reencoded, content: finalContent, jobs };
   }
 
   async intakeBatchClips(
@@ -525,6 +662,7 @@ export class ClipperEngine {
       mode: ClipDistributionMode;
       accountIds: string[];
       actionMode?: ClipIntakeActionMode;
+      clipMeta?: Array<{ title?: string; description?: string; hashtags?: string }>;
       overrideHashtags?: string;
       overrideCta?: string;
       overrideBrief?: string;
@@ -581,6 +719,7 @@ export class ClipperEngine {
 
     for (let i = 0; i < assets.length; i++) {
       const asset = assets[i];
+      const fileMeta = opts.clipMeta?.[i];
       const assignees =
         opts.mode === 'cross_post'
           ? targetAccounts
@@ -595,6 +734,9 @@ export class ClipperEngine {
           existingItems: st.existingItems,
           usedSlotKeys: st.usedSlotKeys,
           usedDateCounts: st.usedDateCounts,
+          customTitle: fileMeta?.title,
+          customDescription: fileMeta?.description,
+          customHashtags: fileMeta?.hashtags,
           overrideHashtags: opts.overrideHashtags,
           overrideCta: opts.overrideCta,
           overrideBrief: opts.overrideBrief,
@@ -672,6 +814,15 @@ export class ClipperEngine {
         pageSize: 30,
         fetchFn: this.driveFetchFn,
       });
+
+      // Optionally read an Excel (.xlsx), CSV (.csv), or Google Sheet inside the same Drive folder!
+      let sheetInfo: { sheetName: string; rows: import('../../shared/types.js').MetadataSheetRow[] } | null = null;
+      try {
+        sheetInfo = await fetchDriveFolderMetadataSheet(token, folderUrl, this.driveFetchFn);
+      } catch (sheetErr) {
+        console.warn('[ClipperEngine] Drive metadata sheet read skipped:', sheetErr);
+      }
+
       const unprocessed = files.filter(
         (f) => !this.repo.isAccountDriveFileProcessed(account.id, f.id),
       );
@@ -684,11 +835,14 @@ export class ClipperEngine {
       const existingItems = this.repo.listContentsByAccount(account.id, 300);
       const usedSlotKeys = new Set<string>();
       const usedDateCounts = new Map<string, number>();
+      const usedSheetRows = new Set<number>();
       const contents: ContentItem[] = [];
       const jobs: PublishJob[] = [];
       let reencodedCount = 0;
+      let sheetMatchedCount = 0;
 
-      for (const file of batch) {
+      for (let i = 0; i < batch.length; i++) {
+        const file = batch[i];
         const downloaded = await downloadGoogleDriveFile({
           fileId: file.id,
           destDir: this.orchestrator.mediaDir,
@@ -701,11 +855,20 @@ export class ClipperEngine {
           originalName: downloaded.originalName,
           mimeType: downloaded.mimeType,
         });
+
+        const matchedRow = sheetInfo
+          ? matchSheetRowForVideo(sheetInfo.rows, file.name, skippedDuplicateCount + i, usedSheetRows, 'auto')
+          : null;
+        if (matchedRow) sheetMatchedCount += 1;
+
         const prepared = await this.prepareAssetForAccount(asset, account, {
           actionMode: 'schedule_slots',
           existingItems,
           usedSlotKeys,
           usedDateCounts,
+          customTitle: matchedRow?.title,
+          customDescription: matchedRow?.description,
+          customHashtags: matchedRow?.hashtags,
           disableJitter: opts?.disableJitter,
         });
         if (prepared.reencoded) reencodedCount += 1;
@@ -722,12 +885,16 @@ export class ClipperEngine {
         });
       }
 
+      const sheetNote =
+        sheetInfo && sheetMatchedCount > 0
+          ? `, ${sheetMatchedCount} dari ${sheetInfo.sheetName}`
+          : '';
       const summary =
         batch.length === 0
           ? skippedDuplicateCount > 0
             ? `Tidak ada video baru (${skippedDuplicateCount} sudah diproses).`
             : 'Folder kosong / belum ada video.'
-          : `${batch.length} klip baru masuk jadwal slot (${batch.length - reencodedCount} zero re-encode${
+          : `${batch.length} klip baru masuk jadwal slot (${batch.length - reencodedCount} zero re-encode${sheetNote}${
               skippedDuplicateCount > 0 ? `, ${skippedDuplicateCount} duplikat dilewati` : ''
             }).`;
 

@@ -84,6 +84,7 @@ export const AccountsManagerPanel: React.FC<Props> = ({
   const [maxPerSync, setMaxPerSync] = useState(5);
   const [autoFixVertical, setAutoFixVertical] = useState(true);
   const [titlePrefix, setTitlePrefix] = useState('');
+  const [descriptionTemplate, setDescriptionTemplate] = useState('');
   const [briefHint, setBriefHint] = useState('');
   const [defaultHashtags, setDefaultHashtags] = useState('#shorts');
   const [ctaFooter, setCtaFooter] = useState('');
@@ -116,6 +117,7 @@ export const AccountsManagerPanel: React.FC<Props> = ({
     setMaxPerSync(acc.maxPerSync);
     setAutoFixVertical(acc.autoFixVertical);
     setTitlePrefix(acc.titlePrefix);
+    setDescriptionTemplate(acc.descriptionTemplate || '');
     setBriefHint(acc.briefHint);
     setDefaultHashtags(acc.defaultHashtags);
     setCtaFooter(acc.ctaFooter);
@@ -144,6 +146,7 @@ export const AccountsManagerPanel: React.FC<Props> = ({
     setMaxPerSync(5);
     setAutoFixVertical(true);
     setTitlePrefix('');
+    setDescriptionTemplate('');
     setBriefHint('');
     setDefaultHashtags('#shorts');
     setCtaFooter('');
@@ -216,6 +219,7 @@ export const AccountsManagerPanel: React.FC<Props> = ({
         maxPerSync,
         autoFixVertical,
         titlePrefix: titlePrefix.trim(),
+        descriptionTemplate: descriptionTemplate.trim(),
         briefHint: briefHint.trim(),
         defaultHashtags: defaultHashtags.trim(),
         ctaFooter: ctaFooter.trim(),
@@ -594,6 +598,11 @@ export const AccountsManagerPanel: React.FC<Props> = ({
               value={driveFolderUrl}
               onChange={(e) => setDriveFolderUrl(e.target.value)}
             />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Tip Pro: Taruh file <strong>Excel (.xlsx)</strong>, <strong>.csv</strong>, atau{' '}
+              <strong>Google Sheet</strong> berisi kolom <code>filename, judul, deskripsi</code> di
+              dalam folder Drive ini — otomatis dibaca &amp; dipasangkan saat Sync!
+            </p>
 
             <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
               <label className="text-xs font-bold text-slate-700">
@@ -655,12 +664,28 @@ export const AccountsManagerPanel: React.FC<Props> = ({
                 onChange={(e) => setDefaultHashtags(e.target.value)}
               />
             </label>
+            <label className="text-xs font-bold text-slate-700 sm:col-span-2">
+              Template Deskripsi Akun (Opsional — mendukung Spintax &amp; variabel)
+              <textarea
+                id="input-acc-desc-template"
+                rows={2}
+                className="ops-input mt-1 text-xs"
+                placeholder="Contoh: {judul} — {Tonton sampai habis!|Bagian akhirnya paling pecah!|Setuju gak nih?}\n{cta}"
+                value={descriptionTemplate}
+                onChange={(e) => setDescriptionTemplate(e.target.value)}
+              />
+              <span className="mt-0.5 block text-[10px] font-medium text-slate-500">
+                Variabel: <code>{'{judul}'}</code>, <code>{'{akun}'}</code>, <code>{'{niche}'}</code>,{' '}
+                <code>{'{cta}'}</code> • Spintax: <code>{'{opsi A|opsi B|opsi C}'}</code> agar tiap
+                video deskripsinya variatif!
+              </span>
+            </label>
             <label className="text-xs font-bold text-slate-700">
-              Brief Gaya Caption (Opsional)
+              Catatan / Gaya Caption (Opsional)
               <input
                 type="text"
                 className="ops-input mt-1 text-xs"
-                placeholder="Hook tajam & ajak komentar"
+                placeholder="Tampil otomatis jika tanpa template custom"
                 value={briefHint}
                 onChange={(e) => setBriefHint(e.target.value)}
               />

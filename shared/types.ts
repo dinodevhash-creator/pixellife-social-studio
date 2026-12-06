@@ -471,6 +471,7 @@ export interface ClipperAccount {
   maxPerSync: number;
   autoFixVertical: boolean;
   titlePrefix: string;
+  descriptionTemplate: string;
   briefHint: string;
   defaultHashtags: string;
   ctaFooter: string;
@@ -479,6 +480,13 @@ export interface ClipperAccount {
   lastSyncError: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface MetadataSheetRow {
+  filename: string;
+  title: string;
+  description: string;
+  hashtags: string;
 }
 
 export interface ClipperAccountMetrics {
