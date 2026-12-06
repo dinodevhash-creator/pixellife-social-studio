@@ -1,231 +1,173 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  BarChart3,
-  Calendar,
-  CheckSquare,
-  Compass,
-  Film,
-  MessageSquare,
+  CalendarDays,
+  Clapperboard,
+  FolderSync,
+  LayoutGrid,
+  Loader2,
   Settings,
+  ShieldCheck,
+  UploadCloud,
+  Users,
 } from 'lucide-react';
-import type {
-  AgentState,
-  BrandProfile,
-  ContentItem,
-  GoogleAuthStatus,
-  InteractionItem,
-  MediaAsset,
-  PlatformId,
-  PublishJob,
-  StudioEvent,
-  StudioStateSnapshot,
-} from '../shared/types';
-import { AgentRosterBar } from './components/AgentRosterBar';
-import { MissionControlPanel } from './components/MissionControlPanel';
-import { TopHud } from './components/TopHud';
-import { PixelStudioCanvas } from './game/PixelStudioCanvas';
+import type { ClipperFleetSnapshot } from '../shared/types';
+import { AccountsManagerPanel } from './components/clipper/AccountsManagerPanel';
+import { ClipIntakePanel } from './components/clipper/ClipIntakePanel';
+import { ClipperSettingsPanel } from './components/clipper/ClipperSettingsPanel';
+import { ConsistencyMatrixPanel } from './components/clipper/ConsistencyMatrixPanel';
+import { FleetOverviewPanel } from './components/clipper/FleetOverviewPanel';
 import { api } from './lib/api';
 
-const VideoStudioPanel = lazy(() =>
-  import('./components/VideoStudioPanel').then((m) => ({ default: m.VideoStudioPanel })),
-);
-const ApprovalQueuePanel = lazy(() =>
-  import('./components/ApprovalQueuePanel').then((m) => ({ default: m.ApprovalQueuePanel })),
-);
-const CalendarPanel = lazy(() =>
-  import('./components/CalendarPanel').then((m) => ({ default: m.CalendarPanel })),
-);
-const FeedAndInboxPanel = lazy(() =>
-  import('./components/FeedAndInboxPanel').then((m) => ({ default: m.FeedAndInboxPanel })),
-);
-const AnalyticsPanel = lazy(() =>
-  import('./components/AnalyticsPanel').then((m) => ({ default: m.AnalyticsPanel })),
-);
-const SettingsPanel = lazy(() =>
-  import('./components/SettingsPanel').then((m) => ({ default: m.SettingsPanel })),
-);
+type TabId = 'fleet' | 'intake' | 'schedule' | 'accounts' | 'settings';
 
-type TabId = 'mission' | 'video' | 'approval' | 'calendar' | 'feed' | 'analytics' | 'settings';
+class ClipOpsErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          id="clipops-error-boundary"
+          className="ops-card border-rose-300 bg-rose-50 p-4 text-xs text-rose-900"
+        >
+          <div className="font-extrabold">Terjadi kesalahan saat merender panel:</div>
+          <pre className="mt-2 whitespace-pre-wrap break-all font-mono text-[11px]">
+            {this.state.error.message}
+            {'\n'}
+            {this.state.error.stack}
+          </pre>
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            className="ops-btn ops-btn-neutral mt-3 text-xs"
+          >
+            Coba Lagi
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export function App() {
-  const [state, setState] = useState<StudioStateSnapshot | null>(null);
-  const [activeTab, setActiveTab] = useState<TabId>('mission');
-  const [selectedAgentId, setSelectedAgentId] = useState<string | null>('agent-nara');
+  const [fleet, setFleet] = useState<ClipperFleetSnapshot | null>(null);
+  const [activeTab, setActiveTab] = useState<TabId>('fleet');
   const [toast, setToast] = useState<string | null>(null);
-  const [googleAuth, setGoogleAuth] = useState<GoogleAuthStatus | null>(null);
-  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
+  const [preselectIntakeAccountId, setPreselectIntakeAccountId] = useState<string | null>(null);
+  const [editAccountId, setEditAccountId] = useState<string | null>(null);
+  const [openCreateSignal, setOpenCreateSignal] = useState(0);
+  const [syncingTop, setSyncingTop] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 4000);
+    }, 4500);
   }, []);
 
-  const refreshGoogleAuth = useCallback(async (returnTo: 'mission' | 'video' | 'settings' = 'mission') => {
-    setGoogleAuthLoading(true);
-    try {
-      const status = await api.getGoogleAuthStatus(returnTo);
-      setGoogleAuth(status);
-    } catch {
-      // keep previous status if transient error
-    } finally {
-      setGoogleAuthLoading(false);
-    }
+  const refreshFleet = useCallback(async () => {
+    const data = await api.getClipperFleet();
+    setFleet(data);
   }, []);
 
-  const refreshState = useCallback(async () => {
-    const snap = await api.getState();
-    setState(snap);
-  }, []);
-
+  // Load initial fleet + handle OAuth return query params + live SSE updates
   useEffect(() => {
-    void refreshState();
-    void refreshGoogleAuth('mission');
-
-    // Detect OAuth redirect result from Google / TikTok callback
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const oauthStatus = params.get('oauth');
-      const oauthPlatform = params.get('platform') || 'OAuth';
-      const oauthHandle = params.get('handle');
-      const oauthReason = params.get('reason');
-      const returnTab = params.get('tab');
-      const resolvedTab: TabId =
-        returnTab === 'mission' || returnTab === 'video' || returnTab === 'settings'
-          ? returnTab
-          : 'settings';
-
-      if (oauthStatus === 'connected') {
-        setActiveTab(resolvedTab);
-        const label =
-          oauthPlatform === 'youtube_shorts'
-            ? 'Google (YouTube Shorts & Google Drive)'
-            : oauthPlatform.replace('_', ' ');
-        showToast(
-          oauthHandle
-            ? `Akun ${label} (${oauthHandle}) berhasil terhubung & Mode Live aktif!`
-            : `Akun ${label} berhasil terhubung & Mode Live aktif!`,
-        );
-        window.history.replaceState({}, '', window.location.pathname);
-      } else if (oauthStatus === 'error') {
-        setActiveTab(resolvedTab);
-        showToast(
-          `Koneksi OAuth gagal (${oauthReason || 'dibatalkan'}). Periksa Redirect URI & Client ID/Secret.`,
-        );
-        window.history.replaceState({}, '', window.location.pathname);
-      }
-    }
-
-    const unsubscribe = api.subscribeEvents((evt: StudioEvent) => {
-      setState((prev) => {
-        if (evt.type === 'state_sync') {
-          return evt.payload as StudioStateSnapshot;
-        }
-        if (!prev) return prev;
-
-        if (evt.type === 'agent_update') {
-          const updated = evt.payload as AgentState;
-          return {
-            ...prev,
-            agents: prev.agents.map((a) => (a.id === updated.id ? updated : a)),
-          };
-        }
-        if (evt.type === 'content_update') {
-          const updated = evt.payload as ContentItem;
-          const exists = prev.contents.some((c) => c.id === updated.id);
-          return {
-            ...prev,
-            contents: exists
-              ? prev.contents.map((c) => (c.id === updated.id ? updated : c))
-              : [updated, ...prev.contents],
-          };
-        }
-        if (evt.type === 'interaction_update') {
-          const updated = evt.payload as InteractionItem;
-          const exists = prev.interactions.some((i) => i.id === updated.id);
-          return {
-            ...prev,
-            interactions: exists
-              ? prev.interactions.map((i) => (i.id === updated.id ? updated : i))
-              : [updated, ...prev.interactions],
-          };
-        }
-        if (evt.type === 'media_update') {
-          const asset = evt.payload as MediaAsset;
-          const exists = prev.mediaAssets.some((m) => m.id === asset.id);
-          return {
-            ...prev,
-            mediaAssets: exists
-              ? prev.mediaAssets.map((m) => (m.id === asset.id ? asset : m))
-              : [asset, ...prev.mediaAssets],
-          };
-        }
-        if (evt.type === 'job_update') {
-          const job = evt.payload as PublishJob;
-          const exists = prev.publishJobs.some((j) => j.id === job.id);
-          return {
-            ...prev,
-            publishJobs: exists
-              ? prev.publishJobs.map((j) => (j.id === job.id ? job : j))
-              : [job, ...prev.publishJobs],
-          };
-        }
-        if (evt.type === 'log_added') {
-          const log = evt.payload as StudioStateSnapshot['logs'][number];
-          return {
-            ...prev,
-            logs: [log, ...prev.logs].slice(0, 60),
-          };
-        }
-        if (evt.type === 'pipeline_status') {
-          const p = evt.payload as { running: boolean };
-          return { ...prev, pipelineRunning: p.running };
-        }
-        if (evt.type === 'clock_tick') {
-          const clock = evt.payload as { studioClockMinutes: number; dayNumber: number };
-          return {
-            ...prev,
-            ai: {
-              ...prev.ai,
-              studioClockMinutes: clock.studioClockMinutes,
-              dayNumber: clock.dayNumber,
-            },
-          };
-        }
-        return prev;
-      });
+    let active = true;
+    void api.getClipperFleet().then((data) => {
+      if (active) setFleet(data);
     });
 
-    return () => unsubscribe();
-  }, [refreshState]);
+    const params = new URLSearchParams(window.location.search);
+    const oauthStatus = params.get('oauth');
+    const oauthPlatform = params.get('platform');
+    const oauthReason = params.get('reason');
+    const oauthHandle = params.get('handle');
+    const returnTab = params.get('tab');
 
-  const handleRunCycle = async (platforms?: PlatformId[], topicHint?: string) => {
+    if (oauthStatus) {
+      const resolvedTab: TabId =
+        returnTab === 'fleet' ||
+        returnTab === 'intake' ||
+        returnTab === 'schedule' ||
+        returnTab === 'accounts' ||
+        returnTab === 'settings'
+          ? returnTab
+          : oauthPlatform === 'master_drive'
+            ? 'settings'
+            : 'accounts';
+
+      setActiveTab(resolvedTab);
+      if (oauthStatus === 'connected') {
+        const label =
+          oauthPlatform === 'master_drive'
+            ? 'Master Google Drive'
+            : oauthPlatform === 'youtube_shorts'
+              ? 'YouTube Shorts'
+              : (oauthPlatform || 'Akun').replace('_', ' ');
+        showToast(
+          oauthHandle
+            ? `${label} terhubung (${oauthHandle}) & Mode Live aktif!`
+            : `${label} berhasil terhubung!`,
+        );
+      } else if (oauthStatus === 'error') {
+        showToast(`OAuth gagal (${oauthPlatform || 'akun'}): ${oauthReason || 'Cek kredensial.'}`);
+      }
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    const unsubscribe = api.subscribeEvents((evt) => {
+      if (
+        evt.type === 'state_sync' ||
+        evt.type === 'content_update' ||
+        evt.type === 'job_update'
+      ) {
+        void api.getClipperFleet().then((data) => {
+          if (active) setFleet(data);
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [showToast]);
+
+  const handleSyncAll = async () => {
+    setSyncingTop(true);
     try {
-      const res = await api.runPipeline({ platforms, topicHint });
-      showToast(`Tim agen selesai membuat ${res.count} paket konten & visual baru!`);
-      setActiveTab('approval');
+      const res = await api.syncAllClipperDrives();
+      const errNote = res.errors.length > 0 ? ` (${res.errors.length} akun error)` : '';
+      showToast(
+        `Sync Drive selesai: ${res.totalNewClips} klip baru dari ${res.syncedAccounts} akun${errNote}.`,
+      );
+      await refreshFleet();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal menjalankan siklus agen.');
+      showToast(err instanceof Error ? err.message : 'Sync semua folder gagal.');
+    } finally {
+      setSyncingTop(false);
     }
   };
 
-  if (!state) {
+  if (!fleet) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#EFE6D5] p-6">
-        <div className="pixel-panel px-6 py-5 text-center">
-          <div className="font-pixel text-sm font-bold text-[#2B2118]">
-            Memuat PixelLife Social Studio...
-          </div>
-          <p className="mt-1 text-xs text-[#685544]">Membangunkan 5 AI Agent di ruang studio</p>
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F5F7] p-6">
+        <div className="ops-card flex items-center gap-3 px-6 py-4 text-sm font-bold text-slate-800">
+          <Loader2 className="h-5 w-5 animate-spin text-orange-600" />
+          <span>Memuat ClipOps Fleet...</span>
         </div>
       </div>
     );
   }
-
-  const pendingCount = state.analytics.pendingApprovalCount;
-  const scheduledCount = state.analytics.scheduledCount;
-  const pendingInboxCount = state.interactions.filter((i) => i.status === 'pending').length;
 
   const tabs: Array<{
     id: TabId;
@@ -234,97 +176,138 @@ export function App() {
     icon: React.ReactNode;
     badge?: number;
   }> = [
-    { id: 'mission', label: 'Mission Control', shortLabel: 'Mission', icon: <Compass className="h-4 w-4" /> },
     {
-      id: 'video',
-      label: 'Video Studio',
-      shortLabel: 'Video',
-      icon: <Film className="h-4 w-4" />,
-      badge: state.mediaAssets.length,
+      id: 'fleet',
+      label: 'Fleet Overview',
+      shortLabel: 'Fleet',
+      icon: <LayoutGrid className="h-4 w-4" />,
+      badge: fleet.summary.emptyRunwayAccounts + fleet.summary.lowRunwayAccounts || undefined,
     },
     {
-      id: 'approval',
-      label: 'Approval Queue',
-      shortLabel: 'Queue',
-      icon: <CheckSquare className="h-4 w-4" />,
-      badge: pendingCount,
+      id: 'intake',
+      label: 'Drop Klip & Antrean',
+      shortLabel: 'Drop Klip',
+      icon: <UploadCloud className="h-4 w-4" />,
+      badge: fleet.summary.queuedTotal || undefined,
     },
     {
-      id: 'calendar',
-      label: 'Calendar',
+      id: 'schedule',
+      label: 'Jadwal 7 Hari',
       shortLabel: 'Jadwal',
-      icon: <Calendar className="h-4 w-4" />,
-      badge: scheduledCount,
+      icon: <CalendarDays className="h-4 w-4" />,
+      badge: fleet.summary.failedTotal || undefined,
     },
     {
-      id: 'feed',
-      label: 'Feed & Auto-Reply',
-      shortLabel: 'Inbox',
-      icon: <MessageSquare className="h-4 w-4" />,
-      badge: pendingInboxCount,
+      id: 'accounts',
+      label: 'Kelola Akun',
+      shortLabel: 'Akun',
+      icon: <Users className="h-4 w-4" />,
+      badge: fleet.summary.totalAccounts || undefined,
     },
-    { id: 'analytics', label: 'Analytics', shortLabel: 'Analitik', icon: <BarChart3 className="h-4 w-4" /> },
-    { id: 'settings', label: 'Settings & Adapters', shortLabel: 'Settings', icon: <Settings className="h-4 w-4" /> },
+    {
+      id: 'settings',
+      label: 'Pengaturan',
+      shortLabel: 'Settings',
+      icon: <Settings className="h-4 w-4" />,
+    },
   ];
 
+  const isStandalone = api.isStandalone();
+
   return (
-    <div className="min-h-screen bg-[#EFE6D5] pb-24 md:pb-12">
-      <div className="mx-auto max-w-7xl space-y-3 px-2.5 py-3 sm:space-y-4 sm:px-5 sm:py-4">
-        <TopHud
-          brand={state.brand}
-          ai={state.ai}
-          pipelineRunning={state.pipelineRunning}
-          onRunCycle={() => void handleRunCycle()}
-          onToggleAutopilot={async () => {
-            await api.updateBrand({ autopilotEnabled: !state.brand.autopilotEnabled });
-            showToast(
-              !state.brand.autopilotEnabled
-                ? 'Autopilot aktif! Agen akan memproduksi konten berkala.'
-                : 'Autopilot dimatikan.',
-            );
-          }}
-        />
+    <div className="min-h-screen bg-[#F4F5F7] pb-20 md:pb-10">
+      {/* Top Command Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#0F172A] text-white">
+        <div className="mx-auto flex max-w-[1380px] items-center justify-between gap-2 px-3 py-2.5 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-600 text-white shadow">
+              <Clapperboard className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-sm font-extrabold tracking-tight sm:text-base">
+                  ClipOps
+                </h1>
+                <span className="hidden rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300 sm:inline-block">
+                  Multi-Account Clipper
+                </span>
+                {isStandalone && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                    DEMO
+                  </span>
+                )}
+              </div>
+              <p className="hidden text-[11px] text-slate-400 sm:block">
+                Upload konsisten konten siap tayang • {fleet.summary.activeAccounts} akun aktif •{' '}
+                {fleet.summary.postedTodayTotal}/{fleet.summary.dailyTargetTotal} hari ini
+              </p>
+            </div>
+          </div>
 
-        <section className="space-y-2.5 sm:space-y-3" aria-label="Virtual Pixel Life Studio">
-          <PixelStudioCanvas
-            agents={state.agents}
-            selectedAgentId={selectedAgentId}
-            onSelectAgent={(id) => setSelectedAgentId(id)}
-            clockMinutes={state.ai.studioClockMinutes}
-            pipelineRunning={state.pipelineRunning}
-          />
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {fleet.masterDrive.driveConnected && (
+              <span className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 md:inline-flex">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Master Drive ON
+              </span>
+            )}
+            <button
+              id="btn-top-sync-all"
+              type="button"
+              disabled={syncingTop || isStandalone}
+              onClick={() => void handleSyncAll()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+            >
+              {syncingTop ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FolderSync className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">Sync Drive</span>
+            </button>
+            <button
+              id="btn-top-drop-clips"
+              type="button"
+              onClick={() => {
+                setPreselectIntakeAccountId(null);
+                setActiveTab('intake');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-orange-500"
+            >
+              <UploadCloud className="h-3.5 w-3.5" />
+              <span>Drop Klip</span>
+            </button>
+          </div>
+        </div>
+      </header>
 
-          <AgentRosterBar
-            agents={state.agents}
-            selectedAgentId={selectedAgentId}
-            onSelectAgent={(id) => setSelectedAgentId(id)}
-            onCoffeeBreak={async (id) => {
-              const updated = await api.sendAgentCoffeeBreak(id);
-              showToast(`${updated.name} sedang menikmati kopi! Energi sekarang ${updated.energy}%.`);
-            }}
-          />
-        </section>
-
-        {/* Desktop & Tablet Tab Bar */}
-        <nav className="hidden flex-wrap gap-2 md:flex" aria-label="Command Center Tabs">
+      {/* Main Content */}
+      <div className="mx-auto max-w-[1380px] space-y-4 px-3 pt-4 sm:px-5">
+        {/* Desktop Navigation Tabs */}
+        <nav
+          aria-label="Navigasi ClipOps"
+          className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm md:flex"
+        >
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                id={`tab-${tab.id}`}
+                id={`tab-clipops-${tab.id}`}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`pixel-btn ${active ? 'pixel-btn-primary' : 'pixel-btn-neutral'}`}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-extrabold transition-colors ${
+                  active
+                    ? 'bg-[#0F172A] text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
               >
                 {tab.icon}
                 <span>{tab.label}</span>
                 {tab.badge !== undefined && tab.badge > 0 && (
                   <span
-                    className={`ml-0.5 rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
-                      active
-                        ? 'bg-[#2B2118] text-[#FFFDF7]'
-                        : 'bg-[#D96B27] text-[#FFFDF7]'
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      active ? 'bg-orange-500 text-white' : 'bg-slate-200 text-slate-700'
                     }`}
                   >
                     {tab.badge}
@@ -335,234 +318,111 @@ export function App() {
           })}
         </nav>
 
+        {/* Active Panel */}
         <main>
-          <Suspense
-            fallback={
-              <div className="pixel-panel p-6 text-center text-xs font-bold text-[#685544]">
-                Memuat panel...
-              </div>
-            }
-          >
-            {activeTab === 'mission' && (
-              <MissionControlPanel
-                brand={state.brand}
-                logs={state.logs}
-                pipelineRunning={state.pipelineRunning}
-                googleAuth={googleAuth}
-                googleAuthLoading={googleAuthLoading}
-                onRefreshGoogleAuth={() => refreshGoogleAuth('mission')}
-                onSaveBrand={async (patch: Partial<BrandProfile>) => {
-                  await api.updateBrand(patch);
-                  showToast('Profil brand berhasil diperbarui.');
+          <ClipOpsErrorBoundary key={activeTab}>
+            {activeTab === 'fleet' && (
+              <FleetOverviewPanel
+                fleet={fleet}
+                onQuickDropForAccount={(accountId) => {
+                  setPreselectIntakeAccountId(accountId);
+                  setActiveTab('intake');
                 }}
-                onRunCustomCycle={async (platforms, topicHint) => {
-                  await handleRunCycle(platforms, topicHint || undefined);
+                onEditAccount={(accountId) => {
+                  setEditAccountId(accountId);
+                  setActiveTab('accounts');
                 }}
-                onQuickProduce={async (opts) => {
+                onAddAccount={() => {
+                  setEditAccountId(null);
+                  setOpenCreateSignal((n) => n + 1);
+                  setActiveTab('accounts');
+                }}
+                onTogglePause={async (acc) => {
+                  await api.updateClipperAccount(acc.id, { paused: !acc.paused });
+                  showToast(
+                    !acc.paused
+                      ? `${acc.handle} dijeda sementara.`
+                      : `${acc.handle} diaktifkan kembali!`,
+                  );
+                  await refreshFleet();
+                }}
+                onSyncAccountDrive={async (accountId) => {
                   try {
-                    const res = await api.quickProduce(opts);
-                    const drivePart = res.driveSourceName
-                      ? ` • Video Drive "${res.driveSourceName}"${res.autoConverted916 ? ' (auto 9:16)' : ''}`
-                      : '';
-                    const destLabel =
-                      res.actionMode === 'publish_now'
-                        ? 'dipublikasikan'
-                        : res.actionMode === 'schedule'
-                          ? 'dijadwalkan di Calendar'
-                          : 'masuk Approval Queue';
+                    const res = await api.syncClipperAccountDrive(accountId);
                     showToast(
-                      `Produksi 1-Klik selesai! ${res.contents.length} konten ${destLabel}${drivePart}.`,
+                      res.account.lastSyncSummary || `${res.processedFilesCount} klip baru masuk.`,
                     );
-                    if (res.actionMode === 'approval') {
-                      setActiveTab('approval');
-                    } else if (res.actionMode === 'schedule') {
-                      setActiveTab('calendar');
-                    } else {
-                      setActiveTab(res.jobs.length > 0 ? 'video' : 'feed');
-                    }
-                    return res;
+                    await refreshFleet();
                   } catch (err) {
-                    const msg =
-                      err instanceof Error ? err.message : 'Produksi 1-Klik gagal diproses.';
-                    showToast(`Gagal: ${msg}`);
-                    throw err;
+                    showToast(err instanceof Error ? err.message : 'Sync akun gagal.');
+                    await refreshFleet();
                   }
                 }}
+                onSyncAllDrives={handleSyncAll}
                 onOpenSettings={() => setActiveTab('settings')}
               />
             )}
 
-            {activeTab === 'video' && (
-              <VideoStudioPanel
-                brand={state.brand}
-                ai={state.ai}
-                contents={state.contents}
-                connections={state.connections}
-                mediaAssets={state.mediaAssets}
-                publishJobs={state.publishJobs}
+            {activeTab === 'intake' && (
+              <ClipIntakePanel
+                accounts={fleet.accounts}
+                queue={fleet.queue}
+                mediaAssets={fleet.mediaAssets}
+                preselectedAccountId={preselectIntakeAccountId}
+                onRefresh={refreshFleet}
                 onNotify={showToast}
               />
             )}
 
-            {activeTab === 'approval' && (
-              <ApprovalQueuePanel
-                brand={state.brand}
-                contents={state.contents}
-                onApprove={async (id, scheduledAt) => {
-                  await api.approveContent(id, scheduledAt);
-                  showToast('Konten disetujui & masuk kalender tayang!');
-                }}
-                onApproveAll={async (postSpacingHours) => {
-                  try {
-                    const res = await api.approveAllPending(postSpacingHours);
-                    showToast(
-                      `${res.count} konten dijadwalkan berurutan tiap ${postSpacingHours} jam — Raka akan upload otomatis!`,
-                    );
-                  } catch (err) {
-                    showToast(
-                      `Gagal menjadwalkan semua: ${err instanceof Error ? err.message : 'Terjadi kesalahan.'}`,
-                    );
-                  }
-                }}
-                onPublishNow={async (id) => {
-                  try {
-                    await api.publishContent(id);
-                    showToast('Konten berhasil dipublikasikan! Mila mulai memantau komentar.');
-                  } catch (err) {
-                    showToast(
-                      `Gagal publish: ${err instanceof Error ? err.message : 'Terjadi kesalahan.'}`,
-                    );
-                  }
-                }}
-                onRevise={async (id, feedback) => {
-                  await api.reviseContent(id, feedback);
-                  showToast('Bima & Sora selesai merevisi konten sesuai catatan Anda.');
-                }}
-                onReject={async (id) => {
-                  await api.rejectContent(id);
-                  showToast('Draft konten ditolak.');
-                }}
-                onUpdateCaption={async (id, caption) => {
-                  await api.updateContent(id, { caption });
-                  showToast('Perubahan caption tersimpan.');
+            {activeTab === 'schedule' && (
+              <ConsistencyMatrixPanel
+                accounts={fleet.accounts}
+                recentJobs={fleet.recentJobs}
+                onRefreshFleet={refreshFleet}
+                onNotify={showToast}
+                onQuickDropForAccount={(accountId) => {
+                  setPreselectIntakeAccountId(accountId);
+                  setActiveTab('intake');
                 }}
               />
             )}
 
-            {activeTab === 'calendar' && (
-              <CalendarPanel
-                contents={state.contents}
-                mediaAssets={state.mediaAssets}
-                totalScheduledCount={state.analytics.scheduledCount}
-                onPublishNow={async (id) => {
-                  try {
-                    await api.publishContent(id);
-                    showToast('Konten terjadwal berhasil dipublikasikan!');
-                  } catch (err) {
-                    showToast(
-                      `Gagal publish: ${err instanceof Error ? err.message : 'Terjadi kesalahan.'}`,
-                    );
-                  }
-                }}
-                onReschedule={async (id, scheduledAt) => {
-                  await api.updateContent(id, { scheduledAt });
-                  showToast('Jadwal publikasi diperbarui.');
-                }}
-                onAttachMedia={async (id, mediaAssetId) => {
-                  await api.updateContent(id, { mediaAssetId });
-                  showToast(
-                    mediaAssetId
-                      ? 'Video MP4 ditautkan ke jadwal publikasi!'
-                      : 'Video MP4 dilepas (akan auto-render saat publish).',
-                  );
-                }}
-                onDelete={async (id) => {
-                  await api.deleteContent(id);
-                  showToast('Jadwal dihapus dari kalender.');
-                }}
-                onClearScheduled={async () => {
-                  const res = await api.clearScheduledContents();
-                  showToast(`Berhasil membersihkan ${res.deletedCount} jadwal dari kalender!`);
-                }}
-              />
-            )}
-
-            {activeTab === 'feed' && (
-              <FeedAndInboxPanel
-                brand={state.brand}
-                contents={state.contents}
-                interactions={state.interactions}
-                onSimulateComments={async (contentId) => {
-                  const res = await api.simulateInteractions(contentId);
-                  showToast(
-                    `${res.interactions.length} interaksi audiens baru diterima & diproses oleh Mila!`,
-                  );
-                }}
-                onReply={async (id, customText) => {
-                  await api.replyInteraction(id, customText);
-                  showToast('Balasan komentar berhasil dikirim!');
-                }}
-              />
-            )}
-
-            {activeTab === 'analytics' && (
-              <AnalyticsPanel
-                analytics={state.analytics}
-                onGenerateInsight={async () => {
-                  await api.generateAnalyticsInsight();
-                  showToast('Mila selesai menyusun laporan insight terbaru!');
-                }}
+            {activeTab === 'accounts' && (
+              <AccountsManagerPanel
+                accounts={fleet.accounts}
+                oauthApps={fleet.oauthApps}
+                initialEditAccountId={editAccountId}
+                openCreateFormSignal={openCreateSignal}
+                onRefresh={refreshFleet}
+                onNotify={showToast}
+                onOpenSettings={() => setActiveTab('settings')}
               />
             )}
 
             {activeTab === 'settings' && (
-              <SettingsPanel
-                brand={state.brand}
-                ai={state.ai}
-                connections={state.connections}
-                googleAuth={googleAuth}
-                googleAuthLoading={googleAuthLoading}
-                onRefreshGoogleAuth={() => refreshGoogleAuth('settings')}
-                onSaveAISettings={async (patch) => {
-                  await api.updateAISettings(patch);
-                  showToast('Pengaturan AI, Video & Server disimpan.');
-                }}
-                onUpdateConnection={async (platform, patch) => {
-                  await api.updateConnection(platform, patch);
-                  if (platform === 'youtube_shorts') {
-                    void refreshGoogleAuth('settings');
-                  }
-                  showToast(`Adapter ${platform.toUpperCase()} diperbarui.`);
-                }}
-                onApplyHandleToBrand={async (handle) => {
-                  await api.updateBrand({ handle });
-                  showToast(`Handle Brand Profile diperbarui menjadi ${handle}!`);
-                }}
+              <ClipperSettingsPanel
+                fleet={fleet}
+                onRefresh={refreshFleet}
                 onNotify={showToast}
               />
             )}
-          </Suspense>
+          </ClipOpsErrorBoundary>
         </main>
 
-        {/* Always-visible official legal footer (required by TikTok Developer Portal App Review) */}
-        <footer className="flex flex-wrap items-center justify-between gap-2 rounded border-2 border-[#D9CBB5] bg-[#FFFDF7]/90 px-3 py-2 text-[11px] text-[#685544]">
-          <span className="font-semibold text-[#4F3F32]">
-            PixelLife Social Studio &bull; Autonomous Social &amp; Video Studio
+        {/* Clean Footer with Legal Links (required for TikTok / Google OAuth review) */}
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-[11px] text-slate-500">
+          <span>
+            ClipOps Multi-Account Clipper • FFmpeg {fleet.ffmpegAvailable ? 'Ready' : 'Standby'}
           </span>
-          <div className="flex flex-wrap items-center gap-3 font-bold">
-            <a
-              href={api.isStandalone() ? 'terms.html' : '/terms'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline decoration-[#D96B27] underline-offset-2 hover:text-[#2B2118]"
-            >
+          <div className="flex items-center gap-3 font-semibold">
+            <a href="/terms" target="_blank" rel="noopener noreferrer" className="hover:text-slate-900">
               Terms of Service
             </a>
             <a
-              href={api.isStandalone() ? 'privacy.html' : '/privacy'}
+              href="/privacy"
               target="_blank"
               rel="noopener noreferrer"
-              className="underline decoration-[#D96B27] underline-offset-2 hover:text-[#2B2118]"
+              className="hover:text-slate-900"
             >
               Privacy Policy
             </a>
@@ -570,52 +430,41 @@ export function App() {
         </footer>
       </div>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Fixed Mobile Bottom Navigation (5 clean tabs) */}
       <nav
-        id="mobile-bottom-nav"
-        aria-label="Mobile Bottom Navigation"
-        className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t-2 border-[#2B2118] bg-[#FFFDF7] shadow-[0_-2px_0px_#2B2118] md:hidden"
+        aria-label="Navigasi Mobile ClipOps"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden"
       >
-        <div className="no-scrollbar flex items-stretch justify-between gap-0.5 overflow-x-auto px-1 py-1">
+        <div className="grid grid-cols-5">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                id={`mobile-tab-${tab.id}`}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative flex min-w-[50px] flex-1 flex-col items-center justify-center gap-0.5 rounded px-1 py-1.5 text-[10px] font-bold transition-colors ${
-                  active
-                    ? 'bg-[#D96B27] text-[#FFFDF7] shadow-[inset_0_0_0_1.5px_#2B2118]'
-                    : 'text-[#4F3F32] active:bg-[#EFE6D5]'
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-bold transition-colors ${
+                  active ? 'text-orange-600' : 'text-slate-500'
                 }`}
               >
-                <span className="relative">
-                  {tab.icon}
-                  {tab.badge !== undefined && tab.badge > 0 && (
-                    <span
-                      className={`absolute -top-1.5 -right-2.5 min-w-[15px] rounded-full border border-[#2B2118] px-1 text-center text-[9px] leading-tight font-extrabold ${
-                        active
-                          ? 'bg-[#2B2118] text-[#FFFDF7]'
-                          : 'bg-[#D96B27] text-[#FFFDF7]'
-                      }`}
-                    >
-                      {tab.badge}
-                    </span>
-                  )}
-                </span>
+                {tab.icon}
                 <span className="truncate">{tab.shortLabel}</span>
+                {tab.badge !== undefined && tab.badge > 0 && (
+                  <span className="absolute right-2 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-orange-600 px-1 text-[9px] font-extrabold text-white">
+                    {tab.badge > 99 ? '99+' : tab.badge}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </nav>
 
+      {/* Toast Notification */}
       {toast && (
         <div
-          role="status"
-          className="fixed right-3 bottom-20 left-3 z-50 rounded border-2 border-[#2B2118] bg-[#2B2118] px-4 py-2.5 text-xs font-bold text-[#FFFDF7] shadow-[3px_3px_0px_#D96B27] md:right-4 md:bottom-4 md:left-auto"
+          id="clipops-toast"
+          className="fixed bottom-16 left-3 right-3 z-50 rounded-xl border border-slate-700 bg-[#0F172A] px-4 py-2.5 text-xs font-bold text-white shadow-xl md:bottom-5 md:left-auto md:right-5 md:max-w-md"
         >
           {toast}
         </div>

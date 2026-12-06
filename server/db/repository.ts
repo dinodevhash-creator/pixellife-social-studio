@@ -9,8 +9,11 @@ import {
   type AnalyticsSummary,
   type AutoUploadConfig,
   type BrandProfile,
+  type ClipperAccount,
+  type ClipperProcessedDriveEntry,
   type ContentItem,
   type ContentStatus,
+  type DriveAuthSource,
   type InteractionItem,
   type MediaAsset,
   type PlatformConnection,
@@ -257,15 +260,17 @@ export class StudioRepository {
     this.db
       .prepare(
         `INSERT INTO content_items (
-          id, brand_id, platform, format, topic, trend_reason, viral_score,
+          id, brand_id, account_id, account_handle, platform, format, topic, trend_reason, viral_score,
           hook, caption, thread_posts_json, video_script_json, hashtags_json,
           visual_spec_json, visual_svg, media_asset_id, status, revision_notes, scheduled_at,
           published_at, external_post_id, publish_mode, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         item.id,
         item.brandId,
+        item.accountId ?? null,
+        item.accountHandle ?? null,
         item.platform,
         item.format,
         item.topic,
@@ -303,6 +308,7 @@ export class StudioRepository {
     this.db
       .prepare(
         `UPDATE content_items SET
+          account_id = ?, account_handle = ?,
           platform = ?, format = ?, topic = ?, trend_reason = ?, viral_score = ?,
           hook = ?, caption = ?, thread_posts_json = ?, video_script_json = ?,
           hashtags_json = ?, visual_spec_json = ?, visual_svg = ?, media_asset_id = ?,
@@ -311,6 +317,8 @@ export class StudioRepository {
          WHERE id = ?`,
       )
       .run(
+        next.accountId ?? null,
+        next.accountHandle ?? null,
         next.platform,
         next.format,
         next.topic,
@@ -422,14 +430,15 @@ export class StudioRepository {
     this.db
       .prepare(
         `INSERT INTO publish_jobs (
-          id, content_id, media_asset_id, platform, mode, status, progress_pct,
+          id, content_id, media_asset_id, account_id, platform, mode, status, progress_pct,
           external_post_id, permalink, error_message, retry_count, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.id,
         job.contentId,
         job.mediaAssetId,
+        job.accountId ?? null,
         job.platform,
         job.mode,
         job.status,
@@ -972,6 +981,561 @@ export class StudioRepository {
     return rows.map((r) => this.mapContentRow(r));
   }
 
+  // ===== ClipOps Multi-Account Clipper Repository =====
+  listClipperAccounts(): ClipperAccount[] {
+    const rows = this.db
+      .prepare('SELECT * FROM clipper_accounts ORDER BY created_at ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapClipperAccountRow(r));
+  }
+
+  getClipperAccount(id: string): ClipperAccount | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM clipper_accounts WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapClipperAccountRow(row) : undefined;
+  }
+
+  getClipperAccountSecrets(id: string): {
+    accessToken: string | null;
+    refreshToken: string | null;
+    accountId: string;
+    publishTarget: 'direct' | 'inbox';
+  } {
+    const row = this.db
+      .prepare('SELECT platform, external_account_id, config_json FROM clipper_accounts WHERE id = ?')
+      .get(id) as
+      | { platform: string; external_account_id: string; config_json: string }
+      | undefined;
+    if (!row) {
+      return { accessToken: null, refreshToken: null, accountId: '', publishTarget: 'inbox' };
+    }
+    let cfg: StoredConnectionConfig = {};
+    try {
+      cfg = JSON.parse(row.config_json || '{}') as StoredConnectionConfig;
+    } catch {
+      cfg = {};
+    }
+    const accessToken = cfg.accessToken ? decryptSecret(cfg.accessToken) : null;
+    const refreshToken = cfg.refreshToken ? decryptSecret(cfg.refreshToken) : null;
+    return {
+      accessToken: accessToken || null,
+      refreshToken: refreshToken || null,
+      accountId: cfg.accountId || row.external_account_id || '',
+      publishTarget: cfg.publishTarget === 'direct' ? 'direct' : 'inbox',
+    };
+  }
+
+  createClipperAccount(input: {
+    id?: string;
+    name: string;
+    platform: PlatformId;
+    handle: string;
+    externalAccountId?: string;
+    niche?: string;
+    colorTag?: string;
+    mode?: PublishMode;
+    paused?: boolean;
+    publishTarget?: 'direct' | 'inbox';
+    accessToken?: string;
+    refreshToken?: string;
+    postingSlots?: string[];
+    timezone?: string;
+    jitterMinutes?: number;
+    maxPostsPerDay?: number;
+    autoWatchEnabled?: boolean;
+    driveFolderUrl?: string;
+    driveAuthSource?: DriveAuthSource;
+    checkIntervalMin?: number;
+    maxPerSync?: number;
+    autoFixVertical?: boolean;
+    titlePrefix?: string;
+    briefHint?: string;
+    defaultHashtags?: string;
+    ctaFooter?: string;
+  }): ClipperAccount {
+    const now = new Date().toISOString();
+    const id = input.id || makeId('acc');
+    const cfg: StoredConnectionConfig = {};
+    if (input.accessToken?.trim()) cfg.accessToken = encryptSecret(input.accessToken.trim());
+    if (input.refreshToken?.trim()) cfg.refreshToken = encryptSecret(input.refreshToken.trim());
+    if (input.externalAccountId?.trim()) cfg.accountId = input.externalAccountId.trim();
+    if (input.publishTarget) cfg.publishTarget = input.publishTarget;
+
+    const slots =
+      input.postingSlots && input.postingSlots.length > 0
+        ? input.postingSlots
+        : ['09:00', '15:00', '20:00'];
+    const meta = PLATFORM_META[input.platform];
+    const mode: PublishMode =
+      input.mode ?? (cfg.accessToken || cfg.refreshToken ? 'live' : 'simulation');
+
+    this.db
+      .prepare(
+        `INSERT INTO clipper_accounts (
+          id, name, platform, handle, external_account_id, niche, color_tag,
+          mode, paused, config_json, posting_slots_json, timezone, jitter_minutes,
+          max_posts_per_day, auto_watch_enabled, drive_folder_url, drive_auth_source,
+          check_interval_min, max_per_sync, auto_fix_vertical, title_prefix,
+          brief_hint, default_hashtags, cta_footer, last_synced_at, last_sync_summary,
+          last_sync_error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+      )
+      .run(
+        id,
+        input.name.trim(),
+        input.platform,
+        input.handle.trim().startsWith('@') ? input.handle.trim() : `@${input.handle.trim()}`,
+        input.externalAccountId?.trim() || '',
+        input.niche?.trim() || '',
+        input.colorTag?.trim() || meta.accentColor,
+        mode,
+        input.paused ? 1 : 0,
+        JSON.stringify(cfg),
+        JSON.stringify(slots),
+        input.timezone?.trim() || 'Asia/Jakarta',
+        Math.max(0, Math.min(30, input.jitterMinutes ?? 10)),
+        Math.max(1, Math.min(24, input.maxPostsPerDay ?? Math.max(1, slots.length))),
+        input.autoWatchEnabled ? 1 : 0,
+        input.driveFolderUrl?.trim() || '',
+        input.driveAuthSource === 'self' ? 'self' : 'master',
+        Math.max(5, Math.min(1440, input.checkIntervalMin ?? 15)),
+        Math.max(1, Math.min(20, input.maxPerSync ?? 5)),
+        input.autoFixVertical === false ? 0 : 1,
+        input.titlePrefix?.trim() || '',
+        input.briefHint?.trim() || '',
+        input.defaultHashtags?.trim() || '',
+        input.ctaFooter?.trim() || '',
+        now,
+        now,
+      );
+
+    return this.getClipperAccount(id)!;
+  }
+
+  updateClipperAccount(
+    id: string,
+    patch: Partial<{
+      name: string;
+      platform: PlatformId;
+      handle: string;
+      externalAccountId: string;
+      niche: string;
+      colorTag: string;
+      mode: PublishMode;
+      paused: boolean;
+      publishTarget: 'direct' | 'inbox';
+      accessToken: string;
+      refreshToken: string;
+      clearCredentials: boolean;
+      postingSlots: string[];
+      timezone: string;
+      jitterMinutes: number;
+      maxPostsPerDay: number;
+      autoWatchEnabled: boolean;
+      driveFolderUrl: string;
+      driveAuthSource: DriveAuthSource;
+      checkIntervalMin: number;
+      maxPerSync: number;
+      autoFixVertical: boolean;
+      titlePrefix: string;
+      briefHint: string;
+      defaultHashtags: string;
+      ctaFooter: string;
+      lastSyncedAt: string | null;
+      lastSyncSummary: string | null;
+      lastSyncError: string | null;
+    }>,
+  ): ClipperAccount {
+    const existingRow = this.db
+      .prepare('SELECT * FROM clipper_accounts WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    if (!existingRow) throw new Error(`Clipper account tidak ditemukan: ${id}`);
+
+    const existing = this.mapClipperAccountRow(existingRow);
+    let cfg: StoredConnectionConfig = {};
+    try {
+      cfg = JSON.parse(String(existingRow.config_json || '{}')) as StoredConnectionConfig;
+    } catch {
+      cfg = {};
+    }
+
+    if (patch.clearCredentials) {
+      delete cfg.accessToken;
+      delete cfg.refreshToken;
+    }
+    if (patch.accessToken !== undefined && patch.accessToken.trim()) {
+      cfg.accessToken = encryptSecret(patch.accessToken.trim());
+    }
+    if (patch.refreshToken !== undefined && patch.refreshToken.trim()) {
+      cfg.refreshToken = encryptSecret(patch.refreshToken.trim());
+    }
+    if (patch.externalAccountId !== undefined) {
+      cfg.accountId = patch.externalAccountId.trim();
+    }
+    if (patch.publishTarget !== undefined) {
+      cfg.publishTarget = patch.publishTarget;
+    }
+
+    const nextHandleRaw = patch.handle !== undefined ? patch.handle.trim() : existing.handle;
+    const nextHandle = nextHandleRaw
+      ? nextHandleRaw.startsWith('@')
+        ? nextHandleRaw
+        : `@${nextHandleRaw}`
+      : existing.handle;
+
+    const nextSlots =
+      patch.postingSlots && patch.postingSlots.length > 0
+        ? patch.postingSlots
+        : existing.postingSlots;
+    const now = new Date().toISOString();
+
+    this.db
+      .prepare(
+        `UPDATE clipper_accounts SET
+          name = ?, platform = ?, handle = ?, external_account_id = ?, niche = ?,
+          color_tag = ?, mode = ?, paused = ?, config_json = ?,
+          posting_slots_json = ?, timezone = ?, jitter_minutes = ?, max_posts_per_day = ?,
+          auto_watch_enabled = ?, drive_folder_url = ?, drive_auth_source = ?,
+          check_interval_min = ?, max_per_sync = ?, auto_fix_vertical = ?,
+          title_prefix = ?, brief_hint = ?, default_hashtags = ?, cta_footer = ?,
+          last_synced_at = ?, last_sync_summary = ?, last_sync_error = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.name !== undefined ? patch.name.trim() || existing.name : existing.name,
+        patch.platform ?? existing.platform,
+        nextHandle,
+        patch.externalAccountId !== undefined
+          ? patch.externalAccountId.trim()
+          : existing.externalAccountId,
+        patch.niche !== undefined ? patch.niche.trim() : existing.niche,
+        patch.colorTag !== undefined ? patch.colorTag.trim() || existing.colorTag : existing.colorTag,
+        patch.mode ?? existing.mode,
+        patch.paused !== undefined ? (patch.paused ? 1 : 0) : existing.paused ? 1 : 0,
+        JSON.stringify(cfg),
+        JSON.stringify(nextSlots),
+        patch.timezone !== undefined ? patch.timezone.trim() || 'Asia/Jakarta' : existing.timezone,
+        patch.jitterMinutes !== undefined
+          ? Math.max(0, Math.min(30, patch.jitterMinutes))
+          : existing.jitterMinutes,
+        patch.maxPostsPerDay !== undefined
+          ? Math.max(1, Math.min(24, patch.maxPostsPerDay))
+          : existing.maxPostsPerDay,
+        patch.autoWatchEnabled !== undefined
+          ? patch.autoWatchEnabled
+            ? 1
+            : 0
+          : existing.autoWatchEnabled
+            ? 1
+            : 0,
+        patch.driveFolderUrl !== undefined ? patch.driveFolderUrl.trim() : existing.driveFolderUrl,
+        patch.driveAuthSource ?? existing.driveAuthSource,
+        patch.checkIntervalMin !== undefined
+          ? Math.max(5, Math.min(1440, patch.checkIntervalMin))
+          : existing.checkIntervalMin,
+        patch.maxPerSync !== undefined
+          ? Math.max(1, Math.min(20, patch.maxPerSync))
+          : existing.maxPerSync,
+        patch.autoFixVertical !== undefined
+          ? patch.autoFixVertical
+            ? 1
+            : 0
+          : existing.autoFixVertical
+            ? 1
+            : 0,
+        patch.titlePrefix !== undefined ? patch.titlePrefix.trim() : existing.titlePrefix,
+        patch.briefHint !== undefined ? patch.briefHint.trim() : existing.briefHint,
+        patch.defaultHashtags !== undefined ? patch.defaultHashtags.trim() : existing.defaultHashtags,
+        patch.ctaFooter !== undefined ? patch.ctaFooter.trim() : existing.ctaFooter,
+        patch.lastSyncedAt !== undefined ? patch.lastSyncedAt : existing.lastSyncedAt,
+        patch.lastSyncSummary !== undefined ? patch.lastSyncSummary : existing.lastSyncSummary,
+        patch.lastSyncError !== undefined ? patch.lastSyncError : existing.lastSyncError,
+        now,
+        id,
+      );
+
+    return this.getClipperAccount(id)!;
+  }
+
+  deleteClipperAccount(id: string): boolean {
+    this.db.prepare('DELETE FROM clipper_processed_drive_files WHERE account_id = ?').run(id);
+    const res = this.db.prepare('DELETE FROM clipper_accounts WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  getGlobalOAuthAppCreds(platform: 'youtube_shorts' | 'tiktok'): {
+    clientId: string;
+    clientSecret: string;
+    hasDbOverride: boolean;
+  } {
+    const raw = this.getSetting(`oauth_app_${platform}`);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { clientId?: string; clientSecret?: string };
+        const clientId = parsed.clientId ? decryptSecret(parsed.clientId) : '';
+        const clientSecret = parsed.clientSecret ? decryptSecret(parsed.clientSecret) : '';
+        if (clientId || clientSecret) {
+          return { clientId, clientSecret, hasDbOverride: true };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    // Fallback to legacy platform_connections stored OAuth creds
+    const legacy = this.getConnectionSecrets(platform);
+    if (legacy.oauthClientId || legacy.oauthClientSecret) {
+      return {
+        clientId: legacy.oauthClientId || '',
+        clientSecret: legacy.oauthClientSecret || '',
+        hasDbOverride: true,
+      };
+    }
+    return { clientId: '', clientSecret: '', hasDbOverride: false };
+  }
+
+  saveGlobalOAuthAppCreds(
+    platform: 'youtube_shorts' | 'tiktok',
+    creds: { clientId?: string; clientSecret?: string },
+  ): void {
+    const existing = this.getGlobalOAuthAppCreds(platform);
+    const nextId = creds.clientId !== undefined ? creds.clientId.trim() : existing.clientId;
+    const nextSecret =
+      creds.clientSecret !== undefined ? creds.clientSecret.trim() : existing.clientSecret;
+    this.setSetting(
+      `oauth_app_${platform}`,
+      JSON.stringify({
+        clientId: nextId ? encryptSecret(nextId) : '',
+        clientSecret: nextSecret ? encryptSecret(nextSecret) : '',
+      }),
+    );
+    // Keep legacy platform_connections synced for backward compatibility
+    this.updateConnection(platform, {
+      oauthClientId: nextId,
+      oauthClientSecret: nextSecret,
+    });
+  }
+
+  getMasterGoogleDriveSecrets(): {
+    accessToken: string | null;
+    refreshToken: string | null;
+    handle: string | null;
+  } {
+    const raw = this.getSetting('master_google_drive');
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as {
+          accessToken?: string;
+          refreshToken?: string;
+          handle?: string;
+        };
+        const accessToken = parsed.accessToken ? decryptSecret(parsed.accessToken) : null;
+        const refreshToken = parsed.refreshToken ? decryptSecret(parsed.refreshToken) : null;
+        if (accessToken || refreshToken) {
+          return {
+            accessToken: accessToken || null,
+            refreshToken: refreshToken || null,
+            handle: parsed.handle || null,
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    // Fallback: reuse legacy youtube_shorts token or first connected YouTube clipper account
+    const legacy = this.getConnectionSecrets('youtube_shorts');
+    if (legacy.accessToken || legacy.refreshToken) {
+      return {
+        accessToken: legacy.accessToken,
+        refreshToken: legacy.refreshToken,
+        handle: this.getConnection('youtube_shorts').handle || null,
+      };
+    }
+    const ytAcc = this.listClipperAccounts().find(
+      (a) => a.platform === 'youtube_shorts' && a.hasCredentials,
+    );
+    if (ytAcc) {
+      const sec = this.getClipperAccountSecrets(ytAcc.id);
+      return {
+        accessToken: sec.accessToken,
+        refreshToken: sec.refreshToken,
+        handle: ytAcc.handle,
+      };
+    }
+    return { accessToken: null, refreshToken: null, handle: null };
+  }
+
+  saveMasterGoogleDriveSecrets(patch: {
+    accessToken?: string | null;
+    refreshToken?: string | null;
+    handle?: string | null;
+  }): void {
+    const existing = this.getMasterGoogleDriveSecrets();
+    const nextAccess =
+      patch.accessToken !== undefined ? patch.accessToken : existing.accessToken;
+    const nextRefresh =
+      patch.refreshToken !== undefined ? patch.refreshToken : existing.refreshToken;
+    const nextHandle = patch.handle !== undefined ? patch.handle : existing.handle;
+    this.setSetting(
+      'master_google_drive',
+      JSON.stringify({
+        accessToken: nextAccess ? encryptSecret(nextAccess) : '',
+        refreshToken: nextRefresh ? encryptSecret(nextRefresh) : '',
+        handle: nextHandle || '',
+      }),
+    );
+  }
+
+  isAccountDriveFileProcessed(accountId: string, driveFileId: string): boolean {
+    const row = this.db
+      .prepare(
+        'SELECT 1 AS hit FROM clipper_processed_drive_files WHERE account_id = ? AND drive_file_id = ?',
+      )
+      .get(accountId, driveFileId) as { hit: number } | undefined;
+    return Boolean(row);
+  }
+
+  markAccountDriveFileProcessed(
+    entry: ClipperProcessedDriveEntry,
+  ): ClipperProcessedDriveEntry {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO clipper_processed_drive_files
+          (account_id, drive_file_id, folder_id, filename, media_asset_id, status, processed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.accountId,
+        entry.driveFileId,
+        entry.folderId,
+        entry.filename,
+        entry.mediaAssetId ?? null,
+        entry.status,
+        entry.processedAt,
+      );
+    return entry;
+  }
+
+  listAccountProcessedDriveFiles(
+    accountId?: string,
+    limit = 40,
+  ): ClipperProcessedDriveEntry[] {
+    const rows = accountId
+      ? (this.db
+          .prepare(
+            'SELECT * FROM clipper_processed_drive_files WHERE account_id = ? ORDER BY processed_at DESC LIMIT ?',
+          )
+          .all(accountId, limit) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare(
+            'SELECT * FROM clipper_processed_drive_files ORDER BY processed_at DESC LIMIT ?',
+          )
+          .all(limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => ({
+      accountId: String(r.account_id),
+      driveFileId: String(r.drive_file_id),
+      folderId: String(r.folder_id ?? ''),
+      filename: String(r.filename),
+      mediaAssetId: r.media_asset_id ? String(r.media_asset_id) : null,
+      status: String(r.status),
+      processedAt: String(r.processed_at),
+    }));
+  }
+
+  deleteAccountProcessedDriveFile(accountId: string, driveFileId: string): boolean {
+    const res = this.db
+      .prepare(
+        'DELETE FROM clipper_processed_drive_files WHERE account_id = ? AND drive_file_id = ?',
+      )
+      .run(accountId, driveFileId);
+    return Number(res.changes) > 0;
+  }
+
+  listContentsByAccount(accountId: string, limit = 200): ContentItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM content_items
+         WHERE account_id = ?
+         ORDER BY COALESCE(scheduled_at, published_at, created_at) ASC
+         LIMIT ?`,
+      )
+      .all(accountId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      const item = this.mapContentRow(r);
+      item.visualSvg = '';
+      return item;
+    });
+  }
+
+  listClipperContents(limit = 250): ContentItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM content_items
+         WHERE account_id IS NOT NULL
+         ORDER BY COALESCE(scheduled_at, published_at, created_at) ASC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      const item = this.mapContentRow(r);
+      item.visualSvg = '';
+      return item;
+    });
+  }
+
+  private mapClipperAccountRow(row: Record<string, unknown>): ClipperAccount {
+    let cfg: StoredConnectionConfig = {};
+    try {
+      cfg = JSON.parse(String(row.config_json || '{}')) as StoredConnectionConfig;
+    } catch {
+      cfg = {};
+    }
+    let slots: string[] = ['09:00', '15:00', '20:00'];
+    try {
+      const parsed = JSON.parse(String(row.posting_slots_json || '[]')) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        slots = parsed.map((s) => String(s));
+      }
+    } catch {
+      // default slots
+    }
+    const accessToken = cfg.accessToken ? decryptSecret(cfg.accessToken) : '';
+    const refreshToken = cfg.refreshToken ? decryptSecret(cfg.refreshToken) : '';
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      platform: row.platform as PlatformId,
+      handle: String(row.handle),
+      externalAccountId: String(row.external_account_id || cfg.accountId || ''),
+      niche: String(row.niche || ''),
+      colorTag: String(row.color_tag || '#D96B27'),
+      mode: (row.mode === 'live' ? 'live' : 'simulation') as PublishMode,
+      paused: Boolean(row.paused),
+      publishTarget: cfg.publishTarget === 'direct' ? 'direct' : 'inbox',
+      hasCredentials: Boolean(accessToken || refreshToken),
+      hasRefreshToken: Boolean(refreshToken),
+      postingSlots: slots,
+      timezone: String(row.timezone || 'Asia/Jakarta'),
+      jitterMinutes: Number(row.jitter_minutes ?? 10),
+      maxPostsPerDay: Number(row.max_posts_per_day ?? 3),
+      autoWatchEnabled: Boolean(row.auto_watch_enabled),
+      driveFolderUrl: String(row.drive_folder_url || ''),
+      driveAuthSource: (row.drive_auth_source === 'self' ? 'self' : 'master') as DriveAuthSource,
+      checkIntervalMin: Number(row.check_interval_min ?? 15),
+      maxPerSync: Number(row.max_per_sync ?? 5),
+      autoFixVertical: row.auto_fix_vertical === 0 ? false : true,
+      titlePrefix: String(row.title_prefix || ''),
+      briefHint: String(row.brief_hint || ''),
+      defaultHashtags: String(row.default_hashtags || ''),
+      ctaFooter: String(row.cta_footer || ''),
+      lastSyncedAt: row.last_synced_at ? String(row.last_synced_at) : null,
+      lastSyncSummary: row.last_sync_summary ? String(row.last_sync_summary) : null,
+      lastSyncError: row.last_sync_error ? String(row.last_sync_error) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
   private getEnvTokenForPlatform(platform: PlatformId): string | null {
     switch (platform) {
       case 'x':
@@ -993,6 +1557,8 @@ export class StudioRepository {
     return {
       id: String(row.id),
       brandId: String(row.brand_id),
+      accountId: row.account_id ? String(row.account_id) : null,
+      accountHandle: row.account_handle ? String(row.account_handle) : null,
       platform: row.platform as PlatformId,
       format: row.format as ContentItem['format'],
       topic: String(row.topic),
@@ -1045,6 +1611,7 @@ export class StudioRepository {
       id: String(row.id),
       contentId: String(row.content_id),
       mediaAssetId: row.media_asset_id ? String(row.media_asset_id) : null,
+      accountId: row.account_id ? String(row.account_id) : null,
       platform: row.platform as PlatformId,
       mode: (row.mode === 'live' ? 'live' : 'simulation') as PublishMode,
       status: row.status as PublishJob['status'],

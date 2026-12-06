@@ -32,19 +32,61 @@ export function resolveOAuthCreds(
   return { clientId: '', clientSecret: '' };
 }
 
-export type OAuthReturnTab = 'mission' | 'video' | 'settings';
+export type OAuthReturnTab =
+  | 'fleet'
+  | 'intake'
+  | 'schedule'
+  | 'accounts'
+  | 'settings'
+  | 'mission'
+  | 'video';
+
+export type OAuthPurpose = 'account' | 'master_drive';
+
+export interface ParsedOAuthState {
+  returnTo: OAuthReturnTab | null;
+  accountId: string | null;
+  purpose: OAuthPurpose;
+}
 
 export function parseOAuthReturnTab(state: string | undefined): OAuthReturnTab | null {
-  if (!state) return null;
-  const match = state.match(/return_(mission|video|settings)/);
-  return (match?.[1] as OAuthReturnTab | undefined) ?? null;
+  return parseOAuthState(state).returnTo;
+}
+
+export function parseOAuthState(state: string | undefined): ParsedOAuthState {
+  if (!state) return { returnTo: null, accountId: null, purpose: 'account' };
+  const retMatch = state.match(/return_(fleet|intake|schedule|accounts|settings|mission|video)/);
+  const accMatch = state.match(/acc_([a-zA-Z0-9_-]+)/);
+  const purpose: OAuthPurpose = state.includes('purpose_master_drive')
+    ? 'master_drive'
+    : 'account';
+  return {
+    returnTo: (retMatch?.[1] as OAuthReturnTab | undefined) ?? null,
+    accountId: accMatch?.[1] ?? null,
+    purpose,
+  };
+}
+
+function encodeOAuthState(opts?: {
+  returnTo?: OAuthReturnTab;
+  accountId?: string;
+  purpose?: OAuthPurpose;
+}): string {
+  if (opts?.returnTo && !opts.accountId && opts.purpose !== 'master_drive') {
+    return `pixellife_return_${opts.returnTo}`;
+  }
+  const parts = [`pixellife_${crypto.randomBytes(6).toString('hex')}`];
+  if (opts?.purpose === 'master_drive') parts.push('purpose_master_drive');
+  if (opts?.accountId) parts.push(`acc_${opts.accountId.replace(/[^a-zA-Z0-9_-]/g, '')}`);
+  if (opts?.returnTo) parts.push(`return_${opts.returnTo}`);
+  return parts.join('.');
 }
 
 export function buildOAuthStartUrl(
   platform: PlatformId,
   baseUrl: string,
   dbCreds?: OAuthClientCreds,
-  opts?: { returnTo?: OAuthReturnTab },
+  opts?: { returnTo?: OAuthReturnTab; accountId?: string; purpose?: OAuthPurpose },
 ): OAuthStartInfo {
   const cleanBase = baseUrl.replace(/\/$/, '');
 
@@ -59,17 +101,20 @@ export function buildOAuthStartUrl(
         missingEnv: ['YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET'],
       };
     }
+    const scope =
+      opts?.purpose === 'master_drive'
+        ? 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/youtube.readonly'
+        : 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/drive.readonly';
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
       response_type: 'code',
-      scope:
-        'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/drive.readonly',
+      scope,
       access_type: 'offline',
-      prompt: 'consent',
+      prompt: 'select_account consent',
     });
-    if (opts?.returnTo) {
-      params.set('state', `pixellife_return_${opts.returnTo}`);
+    if (opts?.returnTo || opts?.accountId || opts?.purpose) {
+      params.set('state', encodeOAuthState(opts));
     }
     return {
       configured: true,
@@ -90,7 +135,7 @@ export function buildOAuthStartUrl(
         missingEnv: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET'],
       };
     }
-    const csrfState = `pixellife-${crypto.randomBytes(10).toString('hex')}`;
+    const csrfState = encodeOAuthState(opts);
     const params = new URLSearchParams({
       client_key: clientId,
       redirect_uri: redirectUri,

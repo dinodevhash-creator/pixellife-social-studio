@@ -196,6 +196,7 @@ export interface PublishJob {
   id: string;
   contentId: string;
   mediaAssetId: string | null;
+  accountId?: string | null;
   platform: PlatformId;
   mode: PublishMode;
   status: PublishJobStatus;
@@ -211,6 +212,8 @@ export interface PublishJob {
 export interface ContentItem {
   id: string;
   brandId: string;
+  accountId?: string | null;
+  accountHandle?: string | null;
   platform: PlatformId;
   format: ContentFormat;
   topic: string;
@@ -436,6 +439,144 @@ export interface AutoUploadSyncResult {
   contents: ContentItem[];
   jobs: PublishJob[];
   processedFiles: ProcessedDriveFile[];
+}
+
+// ===== ClipOps Multi-Account Clipper Types =====
+export type DriveAuthSource = 'master' | 'self';
+export type ClipDistributionMode = 'single' | 'round_robin' | 'cross_post';
+export type ClipIntakeActionMode = 'schedule_slots' | 'publish_now';
+export type RunwayStatus = 'healthy' | 'low' | 'empty';
+
+export interface ClipperAccount {
+  id: string;
+  name: string;
+  platform: PlatformId;
+  handle: string;
+  externalAccountId: string;
+  niche: string;
+  colorTag: string;
+  mode: PublishMode;
+  paused: boolean;
+  publishTarget: 'direct' | 'inbox';
+  hasCredentials: boolean;
+  hasRefreshToken: boolean;
+  postingSlots: string[]; // e.g. ["09:00", "15:00", "20:00"]
+  timezone: string; // e.g. "Asia/Jakarta"
+  jitterMinutes: number; // 0..30
+  maxPostsPerDay: number; // 1..24
+  autoWatchEnabled: boolean;
+  driveFolderUrl: string;
+  driveAuthSource: DriveAuthSource;
+  checkIntervalMin: number;
+  maxPerSync: number;
+  autoFixVertical: boolean;
+  titlePrefix: string;
+  briefHint: string;
+  defaultHashtags: string;
+  ctaFooter: string;
+  lastSyncedAt: string | null;
+  lastSyncSummary: string | null;
+  lastSyncError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClipperAccountMetrics {
+  postedToday: number;
+  dailyTarget: number;
+  queuedCount: number;
+  failedCount: number;
+  runwayDays: number;
+  runwayStatus: RunwayStatus;
+  streakDays: number;
+  nextScheduledAt: string | null;
+  lastPublishedAt: string | null;
+}
+
+export interface ClipperAccountWithMetrics extends ClipperAccount {
+  metrics: ClipperAccountMetrics;
+}
+
+export interface ClipperFleetSummary {
+  totalAccounts: number;
+  activeAccounts: number;
+  pausedAccounts: number;
+  liveAccounts: number;
+  postedTodayTotal: number;
+  dailyTargetTotal: number;
+  queuedTotal: number;
+  failedTotal: number;
+  lowRunwayAccounts: number;
+  emptyRunwayAccounts: number;
+}
+
+export interface ClipperProcessedDriveEntry {
+  accountId: string;
+  driveFileId: string;
+  folderId: string;
+  filename: string;
+  mediaAssetId: string | null;
+  status: string;
+  processedAt: string;
+}
+
+export interface ClipperMatrixCell {
+  date: string; // YYYY-MM-DD in account timezone
+  slotsTotal: number;
+  published: number;
+  scheduled: number;
+  failed: number;
+  items: ContentItem[];
+}
+
+export interface ClipperMatrixRow {
+  account: ClipperAccountWithMetrics;
+  cells: ClipperMatrixCell[];
+}
+
+export interface ClipperMatrixResponse {
+  days: string[];
+  rows: ClipperMatrixRow[];
+}
+
+export interface ClipperIntakeResult {
+  mode: ClipDistributionMode;
+  actionMode: ClipIntakeActionMode;
+  processedFilesCount: number;
+  reencodedCount: number;
+  scheduledCount: number;
+  publishedCount: number;
+  skippedDuplicateCount: number;
+  accountBreakdown: Array<{ accountId: string; handle: string; platform: PlatformId; count: number }>;
+  contents: ContentItem[];
+  jobs: PublishJob[];
+}
+
+export interface GlobalOAuthAppsStatus {
+  google: {
+    configured: boolean;
+    hasDbOverride: boolean;
+    redirectUri: string;
+  };
+  tiktok: {
+    configured: boolean;
+    hasDbOverride: boolean;
+    redirectUri: string;
+  };
+}
+
+export interface ClipperFleetSnapshot {
+  summary: ClipperFleetSummary;
+  accounts: ClipperAccountWithMetrics[];
+  queue: ContentItem[];
+  mediaAssets: MediaAsset[];
+  recentJobs: PublishJob[];
+  logs: ActivityLog[];
+  masterDrive: GoogleAuthStatus;
+  oauthApps: GlobalOAuthAppsStatus;
+  ffmpegAvailable: boolean;
+  publicBaseUrl: string;
+  aiStatus: AISettingsStatus;
 }
 
 export const PLATFORM_META: Record<

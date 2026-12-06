@@ -11,13 +11,21 @@ import { PlatformAdapterRegistry } from './adapters/registry.js';
 import { queryTikTokCreatorInfo } from './adapters/live/tiktok.js';
 import { StudioOrchestrator } from './agents/orchestrator.js';
 import { AutoUploadService } from './agents/autoUploader.js';
+import {
+  buildFleetSummary,
+  ClipperEngine,
+  normalizePostingSlots,
+} from './agents/clipperEngine.js';
 import { AIService } from './ai/provider.js';
 import {
   buildOAuthStartUrl,
   exchangeOAuthCode,
   parseOAuthReturnTab,
+  parseOAuthState,
   refreshTikTokAccessToken,
   refreshYouTubeAccessToken,
+  resolveOAuthCreds,
+  type OAuthPurpose,
   type OAuthReturnTab,
 } from './auth/oauth.js';
 import { fetchAuthenticatedProfile } from './auth/profileSync.js';
@@ -40,6 +48,7 @@ export interface AppContext {
   repo: StudioRepository;
   ai: AIService;
   autoUploader: AutoUploadService;
+  clipperEngine: ClipperEngine;
 }
 
 const PlatformEnum = z.enum(ALL_PLATFORMS as [PlatformId, ...PlatformId[]]);
@@ -86,6 +95,7 @@ export function createStudioApp(opts?: {
     mediaDir: opts?.mediaDir,
   });
   const autoUploader = new AutoUploadService(orchestrator, opts?.driveFetchFn);
+  const clipperEngine = new ClipperEngine(orchestrator, opts?.driveFetchFn);
 
   const upload = multer({
     storage: multer.diskStorage({
@@ -972,25 +982,50 @@ export function createStudioApp(opts?: {
   });
 
   const parseReturnToParam = (raw: unknown): OAuthReturnTab | undefined => {
-    if (raw === 'mission' || raw === 'video' || raw === 'settings') return raw;
+    if (
+      raw === 'fleet' ||
+      raw === 'intake' ||
+      raw === 'schedule' ||
+      raw === 'accounts' ||
+      raw === 'settings' ||
+      raw === 'mission' ||
+      raw === 'video'
+    ) {
+      return raw;
+    }
     return undefined;
   };
+
+  const resolveRequestBaseUrl = (req: Request): string =>
+    (
+      repo.getSetting('public_base_url') ||
+      process.env.PUBLIC_BASE_URL ||
+      `${req.protocol}://${req.get('host')}`
+    ).replace(/\/$/, '');
+
+  // Master Google Drive status (shared Drive auth across all clipper accounts)
+  app.get('/api/oauth/master-drive/status', async (req, res) => {
+    try {
+      const status = await clipperEngine.getMasterDriveStatus(resolveRequestBaseUrl(req));
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal cek Master Drive' });
+    }
+  });
 
   // Unified Google Auth (YouTube Shorts + Google Drive) status check
   app.get('/api/oauth/google/status', async (req, res) => {
     const returnTo = parseReturnToParam(req.query.returnTo);
-    const baseUrl =
-      repo.getSetting('public_base_url') ||
-      process.env.PUBLIC_BASE_URL ||
-      `${req.protocol}://${req.get('host')}`;
+    const baseUrl = resolveRequestBaseUrl(req);
+    const globalCreds = repo.getGlobalOAuthAppCreds('youtube_shorts');
     const secrets = repo.getConnectionSecrets('youtube_shorts');
     const conn = repo.getConnection('youtube_shorts');
     const oauthInfo = buildOAuthStartUrl(
       'youtube_shorts',
       baseUrl,
       {
-        clientId: secrets.oauthClientId,
-        clientSecret: secrets.oauthClientSecret,
+        clientId: globalCreds.clientId || secrets.oauthClientId,
+        clientSecret: globalCreds.clientSecret || secrets.oauthClientSecret,
       },
       { returnTo },
     );
@@ -1014,28 +1049,40 @@ export function createStudioApp(opts?: {
     });
   });
 
-  // OAuth2 endpoints for Google (YouTube + Drive) & TikTok
+  // OAuth2 endpoints for Google (YouTube + Drive) & TikTok — multi-account ready!
   app.get('/api/oauth/:platform/start', (req, res) => {
-    const rawPlatform = req.params.platform === 'google' ? 'youtube_shorts' : req.params.platform;
+    const rawPlatform =
+      req.params.platform === 'google' || req.params.platform === 'master_drive'
+        ? 'youtube_shorts'
+        : req.params.platform;
     const parsedPlatform = PlatformEnum.safeParse(rawPlatform);
     if (!parsedPlatform.success) {
       res.status(400).json({ error: 'Platform tidak valid' });
       return;
     }
     const returnTo = parseReturnToParam(req.query.returnTo);
-    const baseUrl =
-      repo.getSetting('public_base_url') ||
-      process.env.PUBLIC_BASE_URL ||
-      `${req.protocol}://${req.get('host')}`;
+    const accountId =
+      typeof req.query.accountId === 'string' && req.query.accountId.trim()
+        ? req.query.accountId.trim()
+        : undefined;
+    const purpose: OAuthPurpose =
+      req.params.platform === 'master_drive' || req.query.purpose === 'master_drive'
+        ? 'master_drive'
+        : 'account';
+    const baseUrl = resolveRequestBaseUrl(req);
+    const globalCreds =
+      parsedPlatform.data === 'youtube_shorts' || parsedPlatform.data === 'tiktok'
+        ? repo.getGlobalOAuthAppCreds(parsedPlatform.data)
+        : null;
     const secrets = repo.getConnectionSecrets(parsedPlatform.data);
     const info = buildOAuthStartUrl(
       parsedPlatform.data,
       baseUrl,
       {
-        clientId: secrets.oauthClientId,
-        clientSecret: secrets.oauthClientSecret,
+        clientId: globalCreds?.clientId || secrets.oauthClientId,
+        clientSecret: globalCreds?.clientSecret || secrets.oauthClientSecret,
       },
-      { returnTo },
+      { returnTo, accountId, purpose },
     );
     res.json(info);
   });
@@ -1045,9 +1092,9 @@ export function createStudioApp(opts?: {
     const parsedPlatform = PlatformEnum.safeParse(rawPlatform);
     const oauthErr = typeof req.query.error === 'string' ? req.query.error : '';
     const code = typeof req.query.code === 'string' ? req.query.code : '';
-    const returnTab = parseOAuthReturnTab(
-      typeof req.query.state === 'string' ? req.query.state : undefined,
-    );
+    const rawState = typeof req.query.state === 'string' ? req.query.state : undefined;
+    const parsedState = parseOAuthState(rawState);
+    const returnTab = parsedState.returnTo ?? parseOAuthReturnTab(rawState);
     const tabQuery = returnTab ? `&tab=${returnTab}` : '';
 
     if (!parsedPlatform.success) {
@@ -1065,14 +1112,15 @@ export function createStudioApp(opts?: {
       return;
     }
     try {
-      const baseUrl =
-        repo.getSetting('public_base_url') ||
-        process.env.PUBLIC_BASE_URL ||
-        `${req.protocol}://${req.get('host')}`;
+      const baseUrl = resolveRequestBaseUrl(req);
+      const globalCreds =
+        parsedPlatform.data === 'youtube_shorts' || parsedPlatform.data === 'tiktok'
+          ? repo.getGlobalOAuthAppCreds(parsedPlatform.data)
+          : null;
       const secrets = repo.getConnectionSecrets(parsedPlatform.data);
       const tokens = await exchangeOAuthCode(parsedPlatform.data, code, baseUrl, {
-        clientId: secrets.oauthClientId,
-        clientSecret: secrets.oauthClientSecret,
+        clientId: globalCreds?.clientId || secrets.oauthClientId,
+        clientSecret: globalCreds?.clientSecret || secrets.oauthClientSecret,
       });
 
       let syncedHandle: string | undefined;
@@ -1087,6 +1135,88 @@ export function createStudioApp(opts?: {
         console.warn('[OAuth Callback] Profile sync skipped:', profErr);
       }
 
+      // Case 1: Master Google Drive connection
+      if (parsedState.purpose === 'master_drive') {
+        repo.saveMasterGoogleDriveSecrets({
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          handle: syncedHandle ?? null,
+        });
+        repo.addLog(
+          null,
+          'ClipOps',
+          'success',
+          'master_drive_connected',
+          `Master Google Drive terhubung${syncedHandle ? ` (${syncedHandle})` : ''}! Semua folder akun kini bisa disinkronkan.`,
+        );
+        orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+        const handleQuery = syncedHandle ? `&handle=${encodeURIComponent(syncedHandle)}` : '';
+        res.redirect(`/?oauth=connected&platform=master_drive${handleQuery}${tabQuery || '&tab=settings'}`);
+        return;
+      }
+
+      // Case 2: Multi-account clipper OAuth (specific accountId or 'new')
+      if (parsedState.accountId) {
+        if (parsedState.accountId === 'new') {
+          const created = repo.createClipperAccount({
+            name: syncedDisplayName || syncedHandle?.replace(/^@/, '') || `${parsedPlatform.data} Baru`,
+            platform: parsedPlatform.data,
+            handle: syncedHandle || `@${parsedPlatform.data}_baru`,
+            externalAccountId: syncedAccountId || '',
+            mode: 'live',
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+          });
+          repo.addLog(
+            null,
+            'ClipOps',
+            'success',
+            'clipper_account_connected',
+            `Akun baru ${created.handle} (${parsedPlatform.data}) berhasil dihubungkan via OAuth!`,
+          );
+        } else if (repo.getClipperAccount(parsedState.accountId)) {
+          const existingAcc = repo.getClipperAccount(parsedState.accountId)!;
+          repo.updateClipperAccount(parsedState.accountId, {
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            mode: 'live',
+            ...(syncedHandle ? { handle: syncedHandle } : {}),
+            ...(syncedAccountId ? { externalAccountId: syncedAccountId } : {}),
+            ...(syncedDisplayName &&
+            (existingAcc.name === 'Channel Shorts Utama' || existingAcc.handle === '@klipper_utama')
+              ? { name: syncedDisplayName }
+              : {}),
+          });
+          repo.addLog(
+            null,
+            'ClipOps',
+            'success',
+            'clipper_account_connected',
+            `Akun ${syncedHandle || existingAcc.handle} (${parsedPlatform.data}) berhasil terhubung & Mode Live aktif!`,
+          );
+        }
+
+        // Seed Master Drive automatically if YouTube OAuth succeeded and Master Drive has no token yet
+        if (parsedPlatform.data === 'youtube_shorts') {
+          const masterSec = repo.getMasterGoogleDriveSecrets();
+          if (!masterSec.accessToken && !masterSec.refreshToken) {
+            repo.saveMasterGoogleDriveSecrets({
+              accessToken: tokens.accessToken,
+              refreshToken: tokens.refreshToken,
+              handle: syncedHandle ?? null,
+            });
+          }
+        }
+
+        orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+        const handleQuery = syncedHandle ? `&handle=${encodeURIComponent(syncedHandle)}` : '';
+        res.redirect(
+          `/?oauth=connected&platform=${parsedPlatform.data}&accountId=${encodeURIComponent(parsedState.accountId)}${handleQuery}${tabQuery || '&tab=accounts'}`,
+        );
+        return;
+      }
+
+      // Case 3: Legacy single-platform connection update (backward compatible)
       repo.updateConnection(parsedPlatform.data, {
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
@@ -1094,6 +1224,28 @@ export function createStudioApp(opts?: {
         accountId: syncedAccountId,
         mode: 'live',
       });
+      if (parsedPlatform.data === 'youtube_shorts') {
+        repo.saveMasterGoogleDriveSecrets({
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          handle: syncedHandle ?? null,
+        });
+      }
+
+      // Also update matching starter clipper account if it doesn't have credentials yet
+      const matchingStarter = repo
+        .listClipperAccounts()
+        .find((a) => a.platform === parsedPlatform.data && !a.hasCredentials);
+      if (matchingStarter) {
+        repo.updateClipperAccount(matchingStarter.id, {
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          mode: 'live',
+          ...(syncedHandle ? { handle: syncedHandle } : {}),
+          ...(syncedAccountId ? { externalAccountId: syncedAccountId } : {}),
+          ...(syncedDisplayName ? { name: syncedDisplayName } : {}),
+        });
+      }
 
       // Automatically sync Brand Profile handle/name if still using starter default
       if (syncedHandle) {
@@ -1126,6 +1278,261 @@ export function createStudioApp(opts?: {
         `/?oauth=error&platform=${parsedPlatform.data}&reason=${encodeURIComponent(reason)}${tabQuery}`,
       );
     }
+  });
+
+  // ===== ClipOps Multi-Account Clipper API =====
+  const ClipperAccountCreateSchema = z.object({
+    name: z.string().trim().min(1, 'Nama akun wajib diisi.').max(80),
+    platform: PlatformEnum,
+    handle: z.string().trim().min(1, 'Handle akun wajib diisi.').max(80),
+    externalAccountId: z.string().trim().max(120).optional(),
+    niche: z.string().trim().max(120).optional(),
+    colorTag: z.string().trim().max(24).optional(),
+    mode: z.enum(['simulation', 'live']).optional(),
+    paused: z.boolean().optional(),
+    publishTarget: z.enum(['direct', 'inbox']).optional(),
+    accessToken: z.string().max(4000).optional(),
+    refreshToken: z.string().max(4000).optional(),
+    postingSlots: z.array(z.string().trim()).min(1).max(24).optional(),
+    timezone: z.string().trim().max(64).optional(),
+    jitterMinutes: z.number().int().min(0).max(30).optional(),
+    maxPostsPerDay: z.number().int().min(1).max(24).optional(),
+    autoWatchEnabled: z.boolean().optional(),
+    driveFolderUrl: z.string().trim().max(600).optional(),
+    driveAuthSource: z.enum(['master', 'self']).optional(),
+    checkIntervalMin: z.number().int().min(5).max(1440).optional(),
+    maxPerSync: z.number().int().min(1).max(20).optional(),
+    autoFixVertical: z.boolean().optional(),
+    titlePrefix: z.string().max(80).optional(),
+    briefHint: z.string().max(500).optional(),
+    defaultHashtags: z.string().max(300).optional(),
+    ctaFooter: z.string().max(300).optional(),
+  });
+
+  const ClipperAccountPatchSchema = ClipperAccountCreateSchema.partial().extend({
+    clearCredentials: z.boolean().optional(),
+  });
+
+  app.get('/api/clipper/fleet', async (req, res) => {
+    try {
+      const baseUrl = resolveRequestBaseUrl(req);
+      const accounts = clipperEngine.getAccountsWithMetrics();
+      const summary = buildFleetSummary(accounts);
+      const allClipperItems = repo.listClipperContents(250);
+      const queue = allClipperItems.filter(
+        (c) => c.status === 'scheduled' || c.status === 'pending_approval',
+      );
+      const googleApp = repo.getGlobalOAuthAppCreds('youtube_shorts');
+      const tiktokApp = repo.getGlobalOAuthAppCreds('tiktok');
+      const resolvedGoogle = resolveOAuthCreds('youtube_shorts', googleApp);
+      const resolvedTikTok = resolveOAuthCreds('tiktok', tiktokApp);
+      const masterDrive = await clipperEngine.getMasterDriveStatus(baseUrl);
+
+      res.json({
+        summary,
+        accounts,
+        queue,
+        mediaAssets: repo.listMediaAssets().slice(0, 60),
+        recentJobs: repo.listPublishJobs(60),
+        logs: repo.listLogs(40),
+        masterDrive,
+        oauthApps: {
+          google: {
+            configured: Boolean(resolvedGoogle.clientId && resolvedGoogle.clientSecret),
+            hasDbOverride: googleApp.hasDbOverride,
+            redirectUri: `${baseUrl}/api/oauth/youtube_shorts/callback`,
+          },
+          tiktok: {
+            configured: Boolean(resolvedTikTok.clientId && resolvedTikTok.clientSecret),
+            hasDbOverride: tiktokApp.hasDbOverride,
+            redirectUri: `${baseUrl}/api/oauth/tiktok/callback`,
+          },
+        },
+        ffmpegAvailable: orchestrator.isFfmpegAvailable(),
+        publicBaseUrl: repo.getSetting('public_base_url') ?? process.env.PUBLIC_BASE_URL ?? '',
+        aiStatus: ai.getStatus(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat fleet.' });
+    }
+  });
+
+  app.get('/api/clipper/accounts', (_req, res) => {
+    res.json({ accounts: clipperEngine.getAccountsWithMetrics() });
+  });
+
+  app.post('/api/clipper/accounts', (req, res) => {
+    const parsed = ClipperAccountCreateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Data akun tidak valid.' });
+      return;
+    }
+    const data = parsed.data;
+    if (data.driveFolderUrl && !extractDriveFileId(data.driveFolderUrl)) {
+      res.status(400).json({ error: 'Format link folder Google Drive tidak dikenali.' });
+      return;
+    }
+    const created = repo.createClipperAccount({
+      ...data,
+      postingSlots: data.postingSlots ? normalizePostingSlots(data.postingSlots) : undefined,
+    });
+    repo.addLog(null, 'ClipOps', 'success', 'clipper_account_created', `Akun baru ditambahkan: ${created.name} (${created.handle}).`);
+    orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+    res.status(201).json({ account: created });
+  });
+
+  app.patch('/api/clipper/accounts/:id', (req, res) => {
+    const parsed = ClipperAccountPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Update akun tidak valid.' });
+      return;
+    }
+    if (parsed.data.driveFolderUrl && !extractDriveFileId(parsed.data.driveFolderUrl)) {
+      res.status(400).json({ error: 'Format link folder Google Drive tidak dikenali.' });
+      return;
+    }
+    try {
+      const updated = repo.updateClipperAccount(req.params.id, {
+        ...parsed.data,
+        ...(parsed.data.postingSlots
+          ? { postingSlots: normalizePostingSlots(parsed.data.postingSlots) }
+          : {}),
+      });
+      orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+      res.json({ account: updated });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Akun tidak ditemukan.' });
+    }
+  });
+
+  app.delete('/api/clipper/accounts/:id', (req, res) => {
+    const deleted = repo.deleteClipperAccount(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Akun tidak ditemukan.' });
+      return;
+    }
+    orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/clipper/accounts/:id/drive-history', (req, res) => {
+    res.json({ files: repo.listAccountProcessedDriveFiles(req.params.id, 40) });
+  });
+
+  app.delete('/api/clipper/accounts/:id/drive-history/:driveFileId', (req, res) => {
+    const deleted = repo.deleteAccountProcessedDriveFile(req.params.id, req.params.driveFileId);
+    res.json({ deleted, files: repo.listAccountProcessedDriveFiles(req.params.id, 40) });
+  });
+
+  app.post('/api/clipper/accounts/:id/sync-drive', async (req, res) => {
+    try {
+      const disableJitter = req.body?.disableJitter === true;
+      const result = await clipperEngine.syncAccountDrive(req.params.id, { disableJitter });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json(autoUploadErrorBody(err, 'Sync folder akun gagal.'));
+    }
+  });
+
+  app.post('/api/clipper/sync-all-drives', async (_req, res) => {
+    try {
+      const result = await clipperEngine.syncAllActiveDrives();
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Sync semua folder gagal.' });
+    }
+  });
+
+  app.post('/api/clipper/intake/batch', upload.array('videos', 20), async (req, res) => {
+    const files =
+      (req.files as
+        | Array<{ filename: string; originalname: string; mimetype: string; path: string }>
+        | undefined) ?? [];
+    if (files.length === 0) {
+      res.status(400).json({ error: 'Pilih 1–20 file video siap tayang (field "videos").' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, string | undefined>;
+    let accountIds: string[] = [];
+    if (body.accountIds) {
+      try {
+        const parsed = JSON.parse(body.accountIds);
+        if (Array.isArray(parsed)) accountIds = parsed.map(String);
+      } catch {
+        accountIds = body.accountIds
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+    }
+
+    const modeSchema = z.enum(['single', 'round_robin', 'cross_post']);
+    const actionSchema = z.enum(['schedule_slots', 'publish_now']);
+    const mode = modeSchema.safeParse(body.mode || 'single');
+    const actionMode = actionSchema.safeParse(body.actionMode || 'schedule_slots');
+
+    if (!mode.success || !actionMode.success || accountIds.length === 0) {
+      for (const f of files) {
+        try {
+          fs.unlinkSync(f.path);
+        } catch {
+          // ignore
+        }
+      }
+      res.status(400).json({ error: 'Pilih minimal 1 akun target & mode distribusi yang valid.' });
+      return;
+    }
+
+    try {
+      const result = await clipperEngine.intakeBatchClips(
+        files.map((f) => ({ filename: f.filename, originalName: f.originalname, mimetype: f.mimetype })),
+        {
+          mode: mode.data,
+          accountIds,
+          actionMode: actionMode.data,
+          overrideHashtags: body.overrideHashtags,
+          overrideCta: body.overrideCta,
+          overrideBrief: body.overrideBrief,
+          autoFixVertical:
+            body.autoFixVertical !== undefined ? body.autoFixVertical === 'true' : undefined,
+          disableJitter: body.disableJitter === 'true',
+        },
+      );
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Batch intake gagal.' });
+    }
+  });
+
+  app.get('/api/clipper/matrix', (req, res) => {
+    const days = Math.max(1, Math.min(14, Number(req.query.days ?? 7) || 7));
+    res.json(clipperEngine.getMatrix(days));
+  });
+
+  app.put('/api/clipper/oauth-apps', (req, res) => {
+    const schema = z.object({
+      platform: z.enum(['youtube_shorts', 'tiktok']),
+      clientId: z.string().max(400).optional(),
+      clientSecret: z.string().max(400).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Kredensial OAuth App tidak valid.' });
+      return;
+    }
+    repo.saveGlobalOAuthAppCreds(parsed.data.platform, {
+      clientId: parsed.data.clientId,
+      clientSecret: parsed.data.clientSecret,
+    });
+    repo.addLog(
+      null,
+      'ClipOps',
+      'info',
+      'oauth_app_saved',
+      `Kredensial OAuth App global untuk ${parsed.data.platform} disimpan.`,
+    );
+    res.json({ ok: true });
   });
 
   // 1-click Profile Sync for already-authenticated connections
@@ -1662,5 +2069,5 @@ export function createStudioApp(opts?: {
     });
   }
 
-  return { app, orchestrator, repo, ai, autoUploader };
+  return { app, orchestrator, repo, ai, autoUploader, clipperEngine };
 }

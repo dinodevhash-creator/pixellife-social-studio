@@ -6,6 +6,7 @@ import {
   PLATFORM_META,
   type AgentState,
   type BrandProfile,
+  type PlatformId,
   type VisualSpec,
 } from '../../shared/types.js';
 import { generatePixelCardSvg } from '../visuals/pixelCardGenerator.js';
@@ -184,22 +185,78 @@ function migrate(db: DatabaseSync): void {
       status TEXT NOT NULL DEFAULT 'prepared',
       processed_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS clipper_accounts (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      handle TEXT NOT NULL,
+      external_account_id TEXT NOT NULL DEFAULT '',
+      niche TEXT NOT NULL DEFAULT '',
+      color_tag TEXT NOT NULL DEFAULT '#D96B27',
+      mode TEXT NOT NULL DEFAULT 'simulation',
+      paused INTEGER NOT NULL DEFAULT 0,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      posting_slots_json TEXT NOT NULL DEFAULT '["09:00","15:00","20:00"]',
+      timezone TEXT NOT NULL DEFAULT 'Asia/Jakarta',
+      jitter_minutes INTEGER NOT NULL DEFAULT 10,
+      max_posts_per_day INTEGER NOT NULL DEFAULT 3,
+      auto_watch_enabled INTEGER NOT NULL DEFAULT 0,
+      drive_folder_url TEXT NOT NULL DEFAULT '',
+      drive_auth_source TEXT NOT NULL DEFAULT 'master',
+      check_interval_min INTEGER NOT NULL DEFAULT 15,
+      max_per_sync INTEGER NOT NULL DEFAULT 5,
+      auto_fix_vertical INTEGER NOT NULL DEFAULT 1,
+      title_prefix TEXT NOT NULL DEFAULT '',
+      brief_hint TEXT NOT NULL DEFAULT '',
+      default_hashtags TEXT NOT NULL DEFAULT '',
+      cta_footer TEXT NOT NULL DEFAULT '',
+      last_synced_at TEXT,
+      last_sync_summary TEXT,
+      last_sync_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS clipper_processed_drive_files (
+      account_id TEXT NOT NULL,
+      drive_file_id TEXT NOT NULL,
+      folder_id TEXT NOT NULL DEFAULT '',
+      filename TEXT NOT NULL,
+      media_asset_id TEXT,
+      status TEXT NOT NULL DEFAULT 'scheduled',
+      processed_at TEXT NOT NULL,
+      PRIMARY KEY (account_id, drive_file_id)
+    );
   `);
 
-  // Safe migration for existing databases lacking media_asset_id on content_items
+  // Safe migrations for existing databases
   const cols = db.prepare('PRAGMA table_info(content_items)').all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === 'media_asset_id')) {
     db.exec('ALTER TABLE content_items ADD COLUMN media_asset_id TEXT;');
+  }
+  if (!cols.some((c) => c.name === 'account_id')) {
+    db.exec('ALTER TABLE content_items ADD COLUMN account_id TEXT;');
+  }
+  if (!cols.some((c) => c.name === 'account_handle')) {
+    db.exec('ALTER TABLE content_items ADD COLUMN account_handle TEXT;');
+  }
+
+  const jobCols = db.prepare('PRAGMA table_info(publish_jobs)').all() as Array<{ name: string }>;
+  if (!jobCols.some((c) => c.name === 'account_id')) {
+    db.exec('ALTER TABLE publish_jobs ADD COLUMN account_id TEXT;');
   }
 
   // Performance indexes for fast snapshots & analytics counts
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_content_items_created ON content_items(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_content_items_status_created ON content_items(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_content_items_account_status ON content_items(account_id, status, scheduled_at);
     CREATE INDEX IF NOT EXISTS idx_interactions_status ON interactions(status);
     CREATE INDEX IF NOT EXISTS idx_activity_logs_created ON activity_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_publish_jobs_created ON publish_jobs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_processed_drive_processed_at ON processed_drive_files(processed_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_clipper_processed_account ON clipper_processed_drive_files(account_id, processed_at DESC);
   `);
 }
 
@@ -607,4 +664,113 @@ function seedDefaults(db: DatabaseSync): void {
   insertSetting.run('studio_clock_minutes', String(9 * 60 + 15)); // 09:15 AM cozy morning
   insertSetting.run('day_number', '1');
   insertSetting.run('simulation_speed', '1');
+
+  // Auto-migrate existing connected accounts into clipper_accounts (zero downtime)
+  const clipperCount = db.prepare('SELECT COUNT(*) as c FROM clipper_accounts').get() as {
+    c: number;
+  };
+  if (clipperCount.c === 0) {
+    const connRows = db
+      .prepare('SELECT platform, mode, handle, config_json, last_synced_at FROM platform_connections')
+      .all() as Array<{
+      platform: string;
+      mode: string;
+      handle: string;
+      config_json: string;
+      last_synced_at: string | null;
+    }>;
+
+    const palette = ['#DC2626', '#0F172A', '#D96B27', '#2563EB', '#16A34A', '#7C3AED'];
+    const insertClipper = db.prepare(`
+      INSERT INTO clipper_accounts (
+        id, name, platform, handle, external_account_id, niche, color_tag,
+        mode, paused, config_json, posting_slots_json, timezone, jitter_minutes,
+        max_posts_per_day, auto_watch_enabled, drive_folder_url, drive_auth_source,
+        check_interval_min, max_per_sync, auto_fix_vertical, title_prefix,
+        brief_hint, default_hashtags, cta_footer, last_synced_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '["09:00","15:00","20:00"]', 'Asia/Jakarta', 10, 3, 0, '', 'master', 15, 5, 1, '', '', '#shorts', '', ?, ?, ?)
+    `);
+
+    let migratedCount = 0;
+    for (let idx = 0; idx < connRows.length; idx++) {
+      const row = connRows[idx];
+      let cfg: Record<string, string> = {};
+      try {
+        cfg = JSON.parse(row.config_json || '{}') as Record<string, string>;
+      } catch {
+        cfg = {};
+      }
+      // Preserve global OAuth app creds if previously stored on platform_connections
+      if (
+        (row.platform === 'youtube_shorts' || row.platform === 'tiktok') &&
+        (cfg.oauthClientId || cfg.oauthClientSecret)
+      ) {
+        insertSetting.run(
+          `oauth_app_${row.platform}`,
+          JSON.stringify({
+            clientId: cfg.oauthClientId || '',
+            clientSecret: cfg.oauthClientSecret || '',
+          }),
+        );
+      }
+
+      const hasToken = Boolean(cfg.accessToken || cfg.refreshToken);
+      if (hasToken || row.mode === 'live') {
+        const cleanCfg: Record<string, string> = {};
+        if (cfg.accessToken) cleanCfg.accessToken = cfg.accessToken;
+        if (cfg.refreshToken) cleanCfg.refreshToken = cfg.refreshToken;
+        if (cfg.accountId) cleanCfg.accountId = cfg.accountId;
+        if (cfg.publishTarget) cleanCfg.publishTarget = cfg.publishTarget;
+
+        const meta = PLATFORM_META[row.platform as PlatformId];
+        const accId = `acc-${row.platform.replace('_', '')}-1`;
+        insertClipper.run(
+          accId,
+          row.handle && row.handle !== '@kopipixel.id'
+            ? row.handle.replace(/^@/, '')
+            : `${meta?.displayName || row.platform} #1`,
+          row.platform,
+          row.handle || '@klipper_1',
+          cfg.accountId || '',
+          'Klip Utama',
+          meta?.accentColor || palette[idx % palette.length],
+          row.mode === 'live' ? 'live' : 'simulation',
+          JSON.stringify(cleanCfg),
+          row.last_synced_at,
+          now,
+          now,
+        );
+        migratedCount += 1;
+
+        // Also seed Master Google Drive credentials from existing YouTube OAuth token
+        if (row.platform === 'youtube_shorts' && hasToken) {
+          insertSetting.run(
+            'master_google_drive',
+            JSON.stringify({
+              accessToken: cfg.accessToken || '',
+              refreshToken: cfg.refreshToken || '',
+              handle: row.handle || '',
+            }),
+          );
+        }
+      }
+    }
+
+    if (migratedCount === 0) {
+      insertClipper.run(
+        'acc-starter-yt',
+        'Channel Shorts Utama',
+        'youtube_shorts',
+        '@klipper_utama',
+        '',
+        'Klip Siap Tayang',
+        '#DC2626',
+        'simulation',
+        '{}',
+        null,
+        now,
+        now,
+      );
+    }
+  }
 }

@@ -4,7 +4,15 @@ import type {
   AutoUploadConfig,
   AutoUploadSyncResult,
   BrandProfile,
+  ClipDistributionMode,
+  ClipIntakeActionMode,
+  ClipperAccount,
+  ClipperFleetSnapshot,
+  ClipperIntakeResult,
+  ClipperMatrixResponse,
+  ClipperProcessedDriveEntry,
   ContentItem,
+  DriveAuthSource,
   GoogleAuthStatus,
   InteractionItem,
   MediaAsset,
@@ -583,6 +591,217 @@ export const api = {
     });
   },
 
+  getClipperFleet: async (): Promise<ClipperFleetSnapshot> => {
+    if (useStandalone) return buildStandaloneClipperFleet();
+    try {
+      return await request<ClipperFleetSnapshot>('/api/clipper/fleet');
+    } catch {
+      useStandalone = true;
+      return buildStandaloneClipperFleet();
+    }
+  },
+
+  getClipperMatrix: async (days = 7): Promise<ClipperMatrixResponse> => {
+    if (useStandalone) return buildStandaloneClipperMatrix(days);
+    return request<ClipperMatrixResponse>(`/api/clipper/matrix?days=${days}`);
+  },
+
+  createClipperAccount: async (input: {
+    name: string;
+    platform: PlatformId;
+    handle: string;
+    externalAccountId?: string;
+    niche?: string;
+    colorTag?: string;
+    mode?: PublishMode;
+    publishTarget?: 'direct' | 'inbox';
+    accessToken?: string;
+    postingSlots?: string[];
+    timezone?: string;
+    jitterMinutes?: number;
+    maxPostsPerDay?: number;
+    autoWatchEnabled?: boolean;
+    driveFolderUrl?: string;
+    driveAuthSource?: DriveAuthSource;
+    checkIntervalMin?: number;
+    maxPerSync?: number;
+    autoFixVertical?: boolean;
+    titlePrefix?: string;
+    briefHint?: string;
+    defaultHashtags?: string;
+    ctaFooter?: string;
+  }): Promise<{ account: ClipperAccount }> => {
+    if (useStandalone) {
+      throw new Error('Tambah akun hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request('/api/clipper/accounts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateClipperAccount: async (
+    id: string,
+    patch: Partial<{
+      name: string;
+      platform: PlatformId;
+      handle: string;
+      externalAccountId: string;
+      niche: string;
+      colorTag: string;
+      mode: PublishMode;
+      paused: boolean;
+      publishTarget: 'direct' | 'inbox';
+      accessToken: string;
+      clearCredentials: boolean;
+      postingSlots: string[];
+      timezone: string;
+      jitterMinutes: number;
+      maxPostsPerDay: number;
+      autoWatchEnabled: boolean;
+      driveFolderUrl: string;
+      driveAuthSource: DriveAuthSource;
+      checkIntervalMin: number;
+      maxPerSync: number;
+      autoFixVertical: boolean;
+      titlePrefix: string;
+      briefHint: string;
+      defaultHashtags: string;
+      ctaFooter: string;
+    }>,
+  ): Promise<{ account: ClipperAccount }> => {
+    if (useStandalone) {
+      throw new Error('Edit akun hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request(`/api/clipper/accounts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteClipperAccount: async (id: string): Promise<{ deleted: boolean }> => {
+    if (useStandalone) {
+      throw new Error('Hapus akun hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request(`/api/clipper/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  syncClipperAccountDrive: async (
+    id: string,
+  ): Promise<ClipperIntakeResult & { account: ClipperAccount }> => {
+    if (useStandalone) {
+      throw new Error('Sync Google Drive hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request(`/api/clipper/accounts/${encodeURIComponent(id)}/sync-drive`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  syncAllClipperDrives: async (): Promise<{
+    syncedAccounts: number;
+    totalNewClips: number;
+    errors: Array<{ accountId: string; handle: string; error: string }>;
+  }> => {
+    if (useStandalone) {
+      throw new Error('Sync semua folder hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    return request('/api/clipper/sync-all-drives', { method: 'POST', body: JSON.stringify({}) });
+  },
+
+  getAccountDriveHistory: async (
+    accountId: string,
+  ): Promise<{ files: ClipperProcessedDriveEntry[] }> => {
+    if (useStandalone) return { files: [] };
+    return request(`/api/clipper/accounts/${encodeURIComponent(accountId)}/drive-history`);
+  },
+
+  deleteAccountDriveHistory: async (
+    accountId: string,
+    driveFileId: string,
+  ): Promise<{ deleted: boolean; files: ClipperProcessedDriveEntry[] }> => {
+    if (useStandalone) return { deleted: false, files: [] };
+    return request(
+      `/api/clipper/accounts/${encodeURIComponent(accountId)}/drive-history/${encodeURIComponent(driveFileId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  intakeBatchClips: async (
+    files: File[],
+    opts: {
+      mode: ClipDistributionMode;
+      accountIds: string[];
+      actionMode: ClipIntakeActionMode;
+      overrideHashtags?: string;
+      overrideCta?: string;
+      overrideBrief?: string;
+      autoFixVertical?: boolean;
+    },
+  ): Promise<ClipperIntakeResult> => {
+    if (useStandalone) {
+      throw new Error('Upload klip batch hanya aktif di Full-Stack Server (Fly.io).');
+    }
+    const form = new FormData();
+    for (const f of files.slice(0, 20)) form.append('videos', f);
+    form.append('mode', opts.mode);
+    form.append('accountIds', JSON.stringify(opts.accountIds));
+    form.append('actionMode', opts.actionMode);
+    if (opts.overrideHashtags !== undefined) form.append('overrideHashtags', opts.overrideHashtags);
+    if (opts.overrideCta !== undefined) form.append('overrideCta', opts.overrideCta);
+    if (opts.overrideBrief !== undefined) form.append('overrideBrief', opts.overrideBrief);
+    if (opts.autoFixVertical !== undefined) form.append('autoFixVertical', String(opts.autoFixVertical));
+
+    const res = await fetch('/api/clipper/intake/batch', { method: 'POST', body: form });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(typeof body?.error === 'string' ? body.error : 'Batch intake gagal.');
+    }
+    return res.json() as Promise<ClipperIntakeResult>;
+  },
+
+  saveGlobalOAuthApp: async (
+    platform: 'youtube_shorts' | 'tiktok',
+    creds: { clientId?: string; clientSecret?: string },
+  ): Promise<{ ok: boolean }> => {
+    if (useStandalone) {
+      throw new Error('OAuth App hanya dapat disimpan di Full-Stack Server (Fly.io).');
+    }
+    return request('/api/clipper/oauth-apps', {
+      method: 'PUT',
+      body: JSON.stringify({ platform, ...creds }),
+    });
+  },
+
+  getAccountOAuthStart: async (
+    platform: PlatformId | 'google' | 'master_drive',
+    opts?: {
+      accountId?: string;
+      returnTo?: 'fleet' | 'intake' | 'schedule' | 'accounts' | 'settings';
+      purpose?: 'account' | 'master_drive';
+    },
+  ): Promise<{
+    configured: boolean;
+    authorizeUrl: string | null;
+    redirectUri: string | null;
+    missingEnv: string[];
+  }> => {
+    if (useStandalone) {
+      return {
+        configured: false,
+        authorizeUrl: null,
+        redirectUri: null,
+        missingEnv: ['FULL_STACK_SERVER'],
+      };
+    }
+    const params = new URLSearchParams();
+    if (opts?.accountId) params.set('accountId', opts.accountId);
+    if (opts?.returnTo) params.set('returnTo', opts.returnTo);
+    if (opts?.purpose) params.set('purpose', opts.purpose);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request(`/api/oauth/${platform}/start${qs}`);
+  },
+
   subscribeEvents: (onEvent: (evt: StudioEvent) => void): (() => void) => {
     if (useStandalone) {
       return standaloneEngine.subscribe(onEvent);
@@ -610,3 +829,232 @@ export const api = {
     };
   },
 };
+
+function buildStandaloneClipperFleet(): ClipperFleetSnapshot {
+  const now = new Date();
+  const iso = now.toISOString();
+  const nextSlot = new Date(now.getTime() + 2 * 3_600_000).toISOString();
+  const accounts = [
+    {
+      id: 'demo-yt-1',
+      name: 'Klip Podcast Motivasi',
+      platform: 'youtube_shorts' as PlatformId,
+      handle: '@podcast_klip_id',
+      externalAccountId: 'UCdemo001',
+      niche: 'Podcast & Bisnis',
+      colorTag: '#DC2626',
+      mode: 'live' as PublishMode,
+      paused: false,
+      publishTarget: 'direct' as const,
+      hasCredentials: true,
+      hasRefreshToken: true,
+      postingSlots: ['08:00', '13:00', '19:00'],
+      timezone: 'Asia/Jakarta',
+      jitterMinutes: 10,
+      maxPostsPerDay: 3,
+      autoWatchEnabled: true,
+      driveFolderUrl: 'https://drive.google.com/drive/folders/demoPodcast',
+      driveAuthSource: 'master' as DriveAuthSource,
+      checkIntervalMin: 15,
+      maxPerSync: 5,
+      autoFixVertical: true,
+      titlePrefix: '',
+      briefHint: 'Hook kuat 3 detik pertama',
+      defaultHashtags: '#shorts #podcast #motivasi',
+      ctaFooter: 'Subscribe untuk klip harian!',
+      lastSyncedAt: iso,
+      lastSyncSummary: '3 klip baru masuk jadwal slot (3 zero re-encode).',
+      lastSyncError: null,
+      createdAt: iso,
+      updatedAt: iso,
+      metrics: {
+        postedToday: 2,
+        dailyTarget: 3,
+        queuedCount: 9,
+        failedCount: 0,
+        runwayDays: 3,
+        runwayStatus: 'healthy' as const,
+        streakDays: 12,
+        nextScheduledAt: nextSlot,
+        lastPublishedAt: iso,
+      },
+    },
+    {
+      id: 'demo-tt-1',
+      name: 'Gaming Highlights Daily',
+      platform: 'tiktok' as PlatformId,
+      handle: '@clutchclips_gg',
+      externalAccountId: 'tt_demo002',
+      niche: 'Gaming & Esports',
+      colorTag: '#0F172A',
+      mode: 'live' as PublishMode,
+      paused: false,
+      publishTarget: 'inbox' as const,
+      hasCredentials: true,
+      hasRefreshToken: true,
+      postingSlots: ['11:00', '16:00', '21:00'],
+      timezone: 'Asia/Jakarta',
+      jitterMinutes: 15,
+      maxPostsPerDay: 3,
+      autoWatchEnabled: true,
+      driveFolderUrl: 'https://drive.google.com/drive/folders/demoGaming',
+      driveAuthSource: 'master' as DriveAuthSource,
+      checkIntervalMin: 30,
+      maxPerSync: 5,
+      autoFixVertical: true,
+      titlePrefix: '[CLUTCH]',
+      briefHint: 'Singkat dan hype',
+      defaultHashtags: '#fyp #gamingclips',
+      ctaFooter: 'Follow buat momen GG tiap hari!',
+      lastSyncedAt: iso,
+      lastSyncSummary: 'Stok klip tinggal 1 hari lagi.',
+      lastSyncError: null,
+      createdAt: iso,
+      updatedAt: iso,
+      metrics: {
+        postedToday: 1,
+        dailyTarget: 3,
+        queuedCount: 3,
+        failedCount: 0,
+        runwayDays: 1,
+        runwayStatus: 'low' as const,
+        streakDays: 5,
+        nextScheduledAt: nextSlot,
+        lastPublishedAt: iso,
+      },
+    },
+    {
+      id: 'demo-yt-2',
+      name: 'Fakta Unik 60 Detik',
+      platform: 'youtube_shorts' as PlatformId,
+      handle: '@faktaunik_shorts',
+      externalAccountId: '',
+      niche: 'Edukasi & Fakta',
+      colorTag: '#EA580C',
+      mode: 'simulation' as PublishMode,
+      paused: false,
+      publishTarget: 'direct' as const,
+      hasCredentials: false,
+      hasRefreshToken: false,
+      postingSlots: ['09:00', '18:00'],
+      timezone: 'Asia/Jakarta',
+      jitterMinutes: 10,
+      maxPostsPerDay: 2,
+      autoWatchEnabled: false,
+      driveFolderUrl: '',
+      driveAuthSource: 'master' as DriveAuthSource,
+      checkIntervalMin: 15,
+      maxPerSync: 3,
+      autoFixVertical: true,
+      titlePrefix: '',
+      briefHint: '',
+      defaultHashtags: '#shorts #faktaunik',
+      ctaFooter: '',
+      lastSyncedAt: null,
+      lastSyncSummary: null,
+      lastSyncError: null,
+      createdAt: iso,
+      updatedAt: iso,
+      metrics: {
+        postedToday: 0,
+        dailyTarget: 2,
+        queuedCount: 0,
+        failedCount: 0,
+        runwayDays: 0,
+        runwayStatus: 'empty' as const,
+        streakDays: 0,
+        nextScheduledAt: null,
+        lastPublishedAt: null,
+      },
+    },
+  ];
+
+  return {
+    summary: {
+      totalAccounts: 3,
+      activeAccounts: 3,
+      pausedAccounts: 0,
+      liveAccounts: 2,
+      postedTodayTotal: 3,
+      dailyTargetTotal: 8,
+      queuedTotal: 12,
+      failedTotal: 0,
+      lowRunwayAccounts: 1,
+      emptyRunwayAccounts: 1,
+    },
+    accounts,
+    queue: [],
+    mediaAssets: [],
+    recentJobs: [],
+    logs: [
+      {
+        id: 'demo-log-1',
+        agentId: null,
+        agentName: 'ClipOps',
+        level: 'info',
+        action: 'demo_mode',
+        message: 'Mode Demo Statis (GitHub Pages). Buka server Fly.io untuk upload & OAuth live.',
+        createdAt: iso,
+      },
+    ],
+    masterDrive: {
+      oauthConfigured: false,
+      hasToken: false,
+      driveConnected: false,
+      needsDriveScope: true,
+      apiDisabled: false,
+      apiEnableUrl: null,
+      accountEmail: null,
+      accountName: null,
+      youtubeHandle: null,
+      authorizeUrl: null,
+      redirectUri: null,
+      error: 'Demo statis — aktif penuh di Full-Stack Server (Fly.io).',
+    },
+    oauthApps: {
+      google: { configured: false, hasDbOverride: false, redirectUri: '' },
+      tiktok: { configured: false, hasDbOverride: false, redirectUri: '' },
+    },
+    ffmpegAvailable: false,
+    publicBaseUrl: '',
+    aiStatus: {
+      provider: 'demo',
+      geminiConfigured: false,
+      forceDemoMode: true,
+      model: 'gemini-2.5-flash',
+      studioClockMinutes: 555,
+      dayNumber: 1,
+      simulationSpeed: 1,
+      ffmpegAvailable: false,
+      publicBaseUrl: '',
+    },
+  };
+}
+
+function buildStandaloneClipperMatrix(daysCount: number): ClipperMatrixResponse {
+  const fleet = buildStandaloneClipperFleet();
+  const base = new Date();
+  const days = Array.from({ length: daysCount }, (_, i) => {
+    const d = new Date(base.getTime() + i * 86_400_000);
+    return d.toISOString().slice(0, 10);
+  });
+  return {
+    days,
+    rows: fleet.accounts.map((account) => ({
+      account,
+      cells: days.map((date, idx) => ({
+        date,
+        slotsTotal: account.metrics.dailyTarget,
+        published: idx === 0 ? account.metrics.postedToday : 0,
+        scheduled:
+          idx < account.metrics.runwayDays
+            ? account.metrics.dailyTarget
+            : idx === 0
+              ? Math.max(0, account.metrics.dailyTarget - account.metrics.postedToday)
+              : 0,
+        failed: 0,
+        items: [],
+      })),
+    })),
+  };
+}

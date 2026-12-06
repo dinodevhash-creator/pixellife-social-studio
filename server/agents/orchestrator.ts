@@ -68,6 +68,10 @@ export class StudioOrchestrator extends EventEmitter {
     });
   }
 
+  isFfmpegAvailable(): boolean {
+    return this.ffmpegAvailable;
+  }
+
   isPipelineRunning(): boolean {
     return this.pipelineRunning;
   }
@@ -341,6 +345,9 @@ export class StudioOrchestrator extends EventEmitter {
     briefHint?: string;
     extraHashtags?: string[];
     ctaFooter?: string;
+    accountId?: string | null;
+    accountHandle?: string | null;
+    publishMode?: 'simulation' | 'live';
   }): Promise<{ contents: ContentItem[]; jobs: PublishJob[] }> {
     const media = this.repo.getMediaAsset(opts.mediaAssetId);
     if (!media) throw new Error(`Media asset tidak ditemukan: ${opts.mediaAssetId}`);
@@ -394,6 +401,8 @@ export class StudioOrchestrator extends EventEmitter {
       const content: ContentItem = {
         id: makeId('cnt'),
         brandId: brand.id,
+        accountId: opts.accountId ?? null,
+        accountHandle: opts.accountHandle ?? null,
         platform,
         format: 'short_video',
         topic: topicBase,
@@ -412,8 +421,8 @@ export class StudioOrchestrator extends EventEmitter {
         scheduledAt,
         publishedAt: null,
         externalPostId: null,
-        publishMode: this.repo.getConnection(platform).mode,
-        createdBy: 'Bima, Sora & Raka (Video Studio)',
+        publishMode: opts.publishMode ?? this.repo.getConnection(platform).mode,
+        createdBy: opts.accountHandle ? `ClipOps (${opts.accountHandle})` : 'Bima, Sora & Raka (Video Studio)',
         createdAt: now,
         updatedAt: now,
       };
@@ -784,8 +793,42 @@ export class StudioOrchestrator extends EventEmitter {
     const existing = this.repo.getContent(contentId);
     if (!existing) throw new Error(`Konten tidak ditemukan: ${contentId}`);
 
-    const connection = this.repo.getConnection(existing.platform);
-    const secrets = this.repo.getConnectionSecrets(existing.platform);
+    const clipperAccount = existing.accountId
+      ? this.repo.getClipperAccount(existing.accountId)
+      : undefined;
+    const baseConnection = this.repo.getConnection(existing.platform);
+    const baseSecrets = this.repo.getConnectionSecrets(existing.platform);
+
+    const connection = clipperAccount
+      ? {
+          ...baseConnection,
+          mode: clipperAccount.mode,
+          handle: clipperAccount.handle,
+          accountId: clipperAccount.externalAccountId,
+          publishTarget: clipperAccount.publishTarget,
+          hasCredentials: clipperAccount.hasCredentials,
+        }
+      : baseConnection;
+
+    const accSecrets = clipperAccount
+      ? this.repo.getClipperAccountSecrets(clipperAccount.id)
+      : null;
+    const globalOAuth =
+      existing.platform === 'youtube_shorts' || existing.platform === 'tiktok'
+        ? this.repo.getGlobalOAuthAppCreds(existing.platform)
+        : null;
+
+    const secrets = clipperAccount && accSecrets
+      ? {
+          accessToken: accSecrets.accessToken,
+          refreshToken: accSecrets.refreshToken,
+          oauthClientId: globalOAuth?.clientId || baseSecrets.oauthClientId,
+          oauthClientSecret: globalOAuth?.clientSecret || baseSecrets.oauthClientSecret,
+          accountId: accSecrets.accountId || clipperAccount.externalAccountId,
+          publishTarget: accSecrets.publishTarget,
+        }
+      : baseSecrets;
+
     const adapter = this.adapters.get(existing.platform);
     let mediaAsset = existing.mediaAssetId
       ? this.repo.getMediaAsset(existing.mediaAssetId) ?? null
@@ -809,6 +852,7 @@ export class StudioOrchestrator extends EventEmitter {
         id: makeId('job'),
         contentId: existing.id,
         mediaAssetId: mediaAsset?.id ?? null,
+        accountId: clipperAccount?.id ?? existing.accountId ?? null,
         platform: existing.platform,
         mode: connection.mode,
         status: 'uploading',
@@ -827,7 +871,7 @@ export class StudioOrchestrator extends EventEmitter {
       'scheduler',
       'broadcast_terminal',
       'working',
-      `Mengunggah konten ke ${connection.displayName} (${connection.mode})...`,
+      `Mengunggah konten ke ${connection.displayName} ${connection.handle} (${connection.mode})...`,
       `Publishing ${PLATFORM_META[existing.platform].shortName}! 🚀`,
     );
 
@@ -873,7 +917,11 @@ export class StudioOrchestrator extends EventEmitter {
             clientId: secrets.oauthClientId,
             clientSecret: secrets.oauthClientSecret,
           });
-          this.repo.updateConnection('youtube_shorts', { accessToken: effectiveToken });
+          if (clipperAccount) {
+            this.repo.updateClipperAccount(clipperAccount.id, { accessToken: effectiveToken });
+          } else {
+            this.repo.updateConnection('youtube_shorts', { accessToken: effectiveToken });
+          }
         } catch (refreshErr) {
           console.warn('[Orchestrator] YouTube token refresh skipped:', refreshErr);
         }
@@ -888,10 +936,17 @@ export class StudioOrchestrator extends EventEmitter {
             clientSecret: secrets.oauthClientSecret,
           });
           effectiveToken = refreshed.accessToken;
-          this.repo.updateConnection('tiktok', {
-            accessToken: refreshed.accessToken,
-            ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
-          });
+          if (clipperAccount) {
+            this.repo.updateClipperAccount(clipperAccount.id, {
+              accessToken: refreshed.accessToken,
+              ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
+            });
+          } else {
+            this.repo.updateConnection('tiktok', {
+              accessToken: refreshed.accessToken,
+              ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
+            });
+          }
         } catch (refreshErr) {
           console.warn('[Orchestrator] TikTok token refresh skipped:', refreshErr);
         }
@@ -940,10 +995,17 @@ export class StudioOrchestrator extends EventEmitter {
         { energy: -7, mood: +6, xp: +25, tasks: 1 },
       );
 
-      this.logAndEmit(raka, 'success', 'content_published', result.note);
+      this.logAndEmit(
+        raka,
+        'success',
+        'content_published',
+        clipperAccount ? `[${clipperAccount.handle}] ${result.note}` : result.note,
+      );
       this.emitEvent('content_update', updated);
 
-      await this.simulateIncomingEngagementForPost(updated.id);
+      if (!clipperAccount) {
+        await this.simulateIncomingEngagementForPost(updated.id);
+      }
       this.emitEvent('state_sync', this.getSnapshot());
       return { content: updated, job };
     } catch (err) {
@@ -961,7 +1023,7 @@ export class StudioOrchestrator extends EventEmitter {
         raka,
         'error',
         'publish_failed',
-        `Upload ke ${connection.displayName} gagal: ${msg}`,
+        `Upload ke ${connection.displayName} ${connection.handle} gagal: ${msg}`,
       );
       this.moveAndWork('scheduler', 'broadcast_terminal', 'idle', `Gagal: ${msg}`, 'Cek error! ⚠️');
       throw err;
@@ -983,10 +1045,14 @@ export class StudioOrchestrator extends EventEmitter {
     if (this.duePublishRunning) return [];
     this.duePublishRunning = true;
     try {
-      // Process at most 1 due item per 10s tick to prevent CPU/API storms on Fly.io
-      const due = this.repo.listDueScheduledContents(new Date().toISOString(), 1);
+      // Fetch up to 6 due items so we can skip paused accounts and publish 1 active item per tick
+      const due = this.repo.listDueScheduledContents(new Date().toISOString(), 6);
       const published: ContentItem[] = [];
       for (const item of due) {
+        if (item.accountId) {
+          const acc = this.repo.getClipperAccount(item.accountId);
+          if (acc?.paused) continue;
+        }
         try {
           const res = await this.publishContentNow(item.id);
           published.push(res);
@@ -1003,9 +1069,10 @@ export class StudioOrchestrator extends EventEmitter {
             null,
             'error',
             'publish_failed',
-            `Gagal mempublikasikan ${item.id} (dijadwalkan ulang +15m): ${msg}`,
+            `Gagal mempublikasikan ${item.accountHandle || item.id} (dijadwalkan ulang +15m): ${msg}`,
           );
         }
+        break;
       }
       return published;
     } finally {

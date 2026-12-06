@@ -1,19 +1,18 @@
 @import "tailwindcss";
 
 :root {
-  --bg-desk: #efe6d5;
-  --bg-card: #fffdf7;
-  --bg-card-soft: #f7f0e3;
-  --ink-primary: #2b2118;
-  --ink-secondary: #685544;
-  --ink-muted: #8c7865;
-  --accent-amber: #d96b27;
-  --accent-amber-dark: #b65318;
-  --accent-sage: #3b7a57;
-  --accent-sky: #2e6f95;
-  --accent-crimson: #b83b3b;
-  --border-pixel: #2b2118;
-  --border-soft: #d9cbb5;
+  --bg-app: #f4f5f7;
+  --bg-card: #ffffff;
+  --bg-card-soft: #f8fafc;
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+  --accent-primary: #ea580c;
+  --accent-primary-dark: #c2410c;
+  --accent-emerald: #059669;
+  --accent-crimson: #dc2626;
+  --border-card: #e2e8f0;
+  --border-strong: #cbd5e1;
 }
 
 * {
@@ -27,7 +26,7 @@ body,
   padding: 0;
   min-height: 100%;
   overflow-x: clip;
-  background-color: var(--bg-desk);
+  background-color: var(--bg-app);
   color: var(--ink-primary);
   font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -35,112 +34,135 @@ body,
 }
 
 .font-pixel {
-  font-family: 'Silkscreen', 'Courier New', monospace;
-  letter-spacing: 0.02em;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  letter-spacing: -0.015em;
 }
 
+/* Unified clean card / button / input classes (also styles reused TikTokDeveloperKitCard cleanly) */
+.ops-card,
 .pixel-panel {
   background: var(--bg-card);
-  border: 2px solid var(--border-pixel);
-  box-shadow: 4px 4px 0px rgba(43, 33, 24, 0.9);
-  border-radius: 6px;
+  border: 1px solid var(--border-card);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  border-radius: 12px;
 }
 
+.ops-card-soft,
 .pixel-panel-soft {
   background: var(--bg-card-soft);
-  border: 2px solid var(--border-soft);
-  border-radius: 6px;
+  border: 1px solid var(--border-card);
+  border-radius: 10px;
 }
 
+.ops-btn,
 .pixel-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.45rem;
   font-weight: 700;
-  font-size: 0.82rem;
+  font-size: 0.8125rem;
+  line-height: 1.25;
   padding: 0.5rem 0.9rem;
-  border: 2px solid var(--border-pixel);
-  border-radius: 5px;
-  box-shadow: 2px 2px 0px var(--border-pixel);
-  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
   cursor: pointer;
   touch-action: manipulation;
 }
 
-.pixel-btn:hover:not(:disabled) {
-  transform: translate(-1px, -1px);
-  box-shadow: 3px 3px 0px var(--border-pixel);
-}
-
+.ops-btn:active:not(:disabled),
 .pixel-btn:active:not(:disabled) {
-  transform: translate(1px, 1px);
-  box-shadow: 1px 1px 0px var(--border-pixel);
+  transform: scale(0.985);
 }
 
+.ops-btn:disabled,
 .pixel-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
+.ops-btn-primary,
 .pixel-btn-primary {
-  background: var(--accent-amber);
-  color: #fffdf7;
+  background: var(--accent-primary);
+  color: #ffffff;
+  border-color: var(--accent-primary);
 }
 
+.ops-btn-primary:hover:not(:disabled),
 .pixel-btn-primary:hover:not(:disabled) {
-  background: var(--accent-amber-dark);
+  background: var(--accent-primary-dark);
+  border-color: var(--accent-primary-dark);
 }
 
+.ops-btn-emerald,
 .pixel-btn-sage {
-  background: var(--accent-sage);
-  color: #fffdf7;
+  background: var(--accent-emerald);
+  color: #ffffff;
+  border-color: var(--accent-emerald);
 }
 
+.ops-btn-emerald:hover:not(:disabled),
 .pixel-btn-sage:hover:not(:disabled) {
-  background: #2f6446;
+  background: #047857;
 }
 
+.ops-btn-dark {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.ops-btn-dark:hover:not(:disabled) {
+  background: #1e293b;
+}
+
+.ops-btn-neutral,
 .pixel-btn-neutral {
-  background: #fffdf7;
+  background: #ffffff;
   color: var(--ink-primary);
+  border-color: var(--border-strong);
 }
 
+.ops-btn-neutral:hover:not(:disabled),
 .pixel-btn-neutral:hover:not(:disabled) {
-  background: #f4ead8;
+  background: #f8fafc;
+  border-color: #94a3b8;
 }
 
+.ops-btn-danger,
 .pixel-btn-danger {
   background: var(--accent-crimson);
-  color: #fffdf7;
+  color: #ffffff;
+  border-color: var(--accent-crimson);
 }
 
+.ops-btn-danger:hover:not(:disabled),
+.pixel-btn-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.ops-input,
 .pixel-input {
   width: 100%;
-  background: #fffdf7;
-  border: 2px solid #c9b89d;
-  border-radius: 5px;
-  padding: 0.5rem 0.7rem;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
   font-size: 0.875rem;
   color: var(--ink-primary);
-  transition: border-color 0.12s ease;
-}
-
-.pixel-input:focus {
   outline: none;
-  border-color: var(--accent-amber);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.pixel-canvas {
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
-  touch-action: manipulation;
+.ops-input:focus,
+.pixel-input:focus {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.14);
 }
 
-.pixel-svg-preview svg {
-  width: 100%;
-  height: auto;
-  display: block;
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .no-scrollbar {
@@ -148,45 +170,22 @@ body,
   scrollbar-width: none;
 }
 
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
 .safe-bottom {
-  padding-bottom: max(0.4rem, env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Prevent iOS Safari auto-zoom on form focus */
 @media (max-width: 767px) {
-  .pixel-panel {
-    box-shadow: 3px 3px 0px rgba(43, 33, 24, 0.85);
-  }
-
-  /* 16px prevents forced iOS Safari auto-zoom on input focus */
-  .pixel-input {
+  .ops-input,
+  .pixel-input,
+  input[type='text'],
+  input[type='url'],
+  input[type='email'],
+  input[type='password'],
+  input[type='number'],
+  input[type='time'],
+  textarea,
+  select {
     font-size: 16px;
-    min-height: 42px;
   }
-
-  .pixel-btn {
-    min-height: 40px;
-  }
-}
-
-/* Custom warm scrollbar */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: #ebe0cc;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #b9a489;
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #8c7865;
 }
