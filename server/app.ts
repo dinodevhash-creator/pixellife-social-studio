@@ -1915,6 +1915,31 @@ export function createStudioApp(opts?: {
     res.json({ deleted: true, id: req.params.id });
   });
 
+  app.post('/api/content/bulk-delete', (req, res) => {
+    const schema = z.object({
+      ids: z.array(z.string().trim().min(1)).min(1, 'Pilih minimal 1 klip untuk dihapus.').max(200),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Daftar ID klip tidak valid.',
+      });
+      return;
+    }
+    const deletedCount = repo.deleteContentsByIds(parsed.data.ids);
+    if (deletedCount > 0) {
+      repo.addLog(
+        null,
+        'ClipOps',
+        'info',
+        'queue_bulk_deleted',
+        `${deletedCount} klip dihapus sekaligus dari Antrean Siap Tayang.`,
+      );
+      orchestrator.emitEvent('state_sync', orchestrator.getSnapshot());
+    }
+    res.json({ deletedCount, deletedIds: parsed.data.ids });
+  });
+
   app.patch('/api/content/:id', (req, res) => {
     const existing = repo.getContent(req.params.id);
     if (!existing) {

@@ -214,6 +214,9 @@ export const ClipIntakePanel: React.FC<Props> = ({
   const [editHashtags, setEditHashtags] = useState('');
   const [editScheduledAt, setEditScheduledAt] = useState('');
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [selectedQueueIds, setSelectedQueueIds] = useState<string[]>([]);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   useEffect(() => {
     if (preselectedAccountId && accounts.some((a) => a.id === preselectedAccountId)) {
@@ -431,6 +434,52 @@ export const ClipIntakePanel: React.FC<Props> = ({
   const accountById = new Map(accounts.map((a) => [a.id, a]));
   const filteredQueue =
     filterAccountId === 'all' ? queue : queue.filter((q) => q.accountId === filterAccountId);
+  const visibleQueueIds = filteredQueue.map((q) => q.id);
+  const visibleSelectedIds = selectedQueueIds.filter((id) => visibleQueueIds.includes(id));
+  const allVisibleSelected =
+    visibleQueueIds.length > 0 && visibleSelectedIds.length === visibleQueueIds.length;
+
+  const toggleSelectQueueItem = (id: string) => {
+    setConfirmBulkDelete(false);
+    setSelectedQueueIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    setConfirmBulkDelete(false);
+    if (allVisibleSelected) {
+      setSelectedQueueIds((prev) => prev.filter((id) => !visibleQueueIds.includes(id)));
+    } else {
+      setSelectedQueueIds((prev) => Array.from(new Set([...prev, ...visibleQueueIds])));
+    }
+  };
+
+  const clearQueueSelection = () => {
+    setSelectedQueueIds([]);
+    setConfirmBulkDelete(false);
+  };
+
+  const handleBulkDelete = async () => {
+    if (visibleSelectedIds.length === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    try {
+      const targetIds = [...visibleSelectedIds];
+      const res = await api.bulkDeleteContents(targetIds);
+      const deletedSet = new Set(targetIds);
+      setSelectedQueueIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      if (editingId && deletedSet.has(editingId)) {
+        setEditingId(null);
+      }
+      setConfirmBulkDelete(false);
+      onNotify(`${res.deletedCount} klip dihapus dari antrean.`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(`Gagal menghapus antrean: ${err instanceof Error ? err.message : 'error'}`);
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
 
   const startEdit = (item: ContentItem) => {
     setEditingId(item.id);
@@ -932,7 +981,10 @@ export const ClipIntakePanel: React.FC<Props> = ({
               id="filter-queue-account"
               className="ops-input w-full py-1 text-xs sm:w-auto"
               value={filterAccountId}
-              onChange={(e) => setFilterAccountId(e.target.value)}
+              onChange={(e) => {
+                setFilterAccountId(e.target.value);
+                setConfirmBulkDelete(false);
+              }}
             >
               <option value="all">Semua Akun ({queue.length})</option>
               {accounts.map((a) => (
@@ -949,42 +1001,136 @@ export const ClipIntakePanel: React.FC<Props> = ({
               import Excel judul &amp; deskripsi) atau tarik dari Google Drive.
             </div>
           ) : (
-            <div className="mt-3 space-y-2.5">
-              {filteredQueue.map((item) => {
-                const meta = PLATFORM_META[item.platform];
-                const acc = item.accountId ? accountById.get(item.accountId) : undefined;
-                const media = item.mediaAssetId ? mediaById.get(item.mediaAssetId) : undefined;
-                const isEditing = editingId === item.id;
-                const isBusy = busyItemId === item.id;
+            <>
+              <div
+                id="queue-bulk-toolbar"
+                className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
+                  visibleSelectedIds.length > 0
+                    ? 'border-rose-200 bg-rose-50/70'
+                    : 'border-slate-200 bg-slate-50/80'
+                }`}
+              >
+                <label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs font-bold text-slate-700">
+                  <input
+                    id="checkbox-select-all-queue"
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAllVisible}
+                    className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-rose-600"
+                  />
+                  <span>
+                    {visibleSelectedIds.length === 0
+                      ? 'Pilih Semua'
+                      : `${visibleSelectedIds.length} dipilih`}
+                  </span>
+                </label>
 
-                return (
-                  <div
-                    key={item.id}
-                    data-queue-item={item.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className="rounded px-1.5 py-0.5 text-[10px] font-extrabold text-white"
-                          style={{ backgroundColor: acc?.colorTag || meta.accentColor }}
+                {visibleSelectedIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!confirmBulkDelete ? (
+                      <>
+                        <button
+                          id="btn-clear-queue-selection"
+                          type="button"
+                          onClick={clearQueueSelection}
+                          className="ops-btn ops-btn-neutral py-1 text-[11px]"
                         >
-                          {meta.shortName}
-                        </span>
-                        <span className="text-xs font-extrabold text-slate-800">
-                          {item.accountHandle || acc?.handle || meta.displayName}
-                        </span>
-                        {media && (
-                          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 border border-slate-200">
-                            {media.aspectRatio} • {media.durationSec}s
+                          Batal
+                        </button>
+                        <button
+                          id="btn-bulk-delete-queue"
+                          type="button"
+                          onClick={() => setConfirmBulkDelete(true)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition-colors hover:bg-rose-700"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>Hapus Terpilih ({visibleSelectedIds.length})</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          id="btn-confirm-bulk-delete"
+                          type="button"
+                          disabled={bulkDeleting}
+                          onClick={() => void handleBulkDelete()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-extrabold text-white shadow-sm transition-colors hover:bg-rose-700 disabled:opacity-60"
+                        >
+                          {bulkDeleting ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3 w-3" />
+                          )}
+                          <span>
+                            {bulkDeleting
+                              ? 'Menghapus...'
+                              : `Yakin Hapus ${visibleSelectedIds.length} Klip?`}
                           </span>
-                        )}
+                        </button>
+                        <button
+                          id="btn-cancel-bulk-delete"
+                          type="button"
+                          disabled={bulkDeleting}
+                          onClick={() => setConfirmBulkDelete(false)}
+                          className="ops-btn ops-btn-neutral py-1 text-[11px]"
+                        >
+                          Batal
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-2.5 space-y-2.5">
+                {filteredQueue.map((item) => {
+                  const meta = PLATFORM_META[item.platform];
+                  const acc = item.accountId ? accountById.get(item.accountId) : undefined;
+                  const media = item.mediaAssetId ? mediaById.get(item.mediaAssetId) : undefined;
+                  const isEditing = editingId === item.id;
+                  const isBusy = busyItemId === item.id;
+                  const isSelected = selectedQueueIds.includes(item.id);
+
+                  return (
+                    <div
+                      key={item.id}
+                      data-queue-item={item.id}
+                      className={`rounded-xl border p-3 transition-colors ${
+                        isSelected
+                          ? 'border-rose-300 bg-rose-50/40 ring-1 ring-rose-200/70'
+                          : 'border-slate-200 bg-slate-50/60'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            data-select-queue={item.id}
+                            checked={isSelected}
+                            onChange={() => toggleSelectQueueItem(item.id)}
+                            aria-label={`Pilih klip ${item.topic}`}
+                            className="mr-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 accent-rose-600"
+                          />
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[10px] font-extrabold text-white"
+                            style={{ backgroundColor: acc?.colorTag || meta.accentColor }}
+                          >
+                            {meta.shortName}
+                          </span>
+                          <span className="text-xs font-extrabold text-slate-800">
+                            {item.accountHandle || acc?.handle || meta.displayName}
+                          </span>
+                          {media && (
+                            <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 border border-slate-200">
+                              {media.aspectRatio} • {media.durationSec}s
+                            </span>
+                          )}
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                          <CalendarClock className="h-3 w-3" />
+                          {formatSlot(item.scheduledAt)}
+                        </span>
                       </div>
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
-                        <CalendarClock className="h-3 w-3" />
-                        {formatSlot(item.scheduledAt)}
-                      </span>
-                    </div>
 
                     {isEditing ? (
                       <div className="mt-2.5 space-y-2 rounded-lg border border-orange-200 bg-white p-3">
@@ -1145,6 +1291,7 @@ export const ClipIntakePanel: React.FC<Props> = ({
                               setBusyItemId(item.id);
                               try {
                                 await api.deleteContent(item.id);
+                                setSelectedQueueIds((prev) => prev.filter((id) => id !== item.id));
                                 onNotify('Klip dihapus dari antrean.');
                                 await onRefresh();
                               } finally {
@@ -1161,7 +1308,8 @@ export const ClipIntakePanel: React.FC<Props> = ({
                   </div>
                 );
               })}
-            </div>
+              </div>
+            </>
           )}
         </div>
       </div>

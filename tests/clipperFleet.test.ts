@@ -566,4 +566,52 @@ describe('ClipOps — Multi-Account Clipper Auto-Uploader', () => {
     expect(syncRes.body.contents[1].caption).toBe('Deskripsi Dari Sheet 2');
     expect(syncRes.body.account.lastSyncSummary).toContain('daftar_judul_shorts');
   }, 30_000);
+
+  it('supports bulk-deleting selected queued clips via POST /api/content/bulk-delete', async () => {
+    const { app, repo } = createStudioApp({ dbPath: ':memory:', mediaDir: tmpDir, stepDelayMs: 0 });
+
+    const acc = repo.createClipperAccount({
+      name: 'Bulk Delete Test',
+      platform: 'youtube_shorts',
+      handle: '@bulktest',
+      postingSlots: ['09:00', '15:00', '20:00'],
+      maxPostsPerDay: 5,
+    });
+
+    const batch = await request(app)
+      .post('/api/clipper/intake/batch')
+      .field('mode', 'single')
+      .field('accountIds', JSON.stringify([acc.id]))
+      .field('actionMode', 'schedule_slots')
+      .field('disableJitter', 'true')
+      .attach('videos', verticalMp4, { filename: 'klip_hapus_1.mp4', contentType: 'video/mp4' })
+      .attach('videos', verticalMp4, { filename: 'klip_hapus_2.mp4', contentType: 'video/mp4' })
+      .attach('videos', verticalMp4, { filename: 'klip_simpan_3.mp4', contentType: 'video/mp4' });
+
+    expect(batch.status).toBe(201);
+    expect(batch.body.contents).toHaveLength(3);
+
+    const [first, second, third] = batch.body.contents as Array<{ id: string; topic: string }>;
+
+    // Empty ids array must return HTTP 400
+    const badRes = await request(app).post('/api/content/bulk-delete').send({ ids: [] });
+    expect(badRes.status).toBe(400);
+
+    // Delete 2 of 3 queued clips atomically
+    const delRes = await request(app)
+      .post('/api/content/bulk-delete')
+      .send({ ids: [first.id, second.id] });
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.deletedCount).toBe(2);
+    expect(delRes.body.deletedIds).toEqual([first.id, second.id]);
+
+    // Verify only the 3rd clip remains in queue
+    const fleet = await request(app).get('/api/clipper/fleet');
+    expect(fleet.status).toBe(200);
+    const remaining = (fleet.body.queue as Array<{ id: string }>).map((q) => q.id);
+    expect(remaining).toEqual([third.id]);
+    expect(repo.getContent(first.id)).toBeUndefined();
+    expect(repo.getContent(second.id)).toBeUndefined();
+    expect(repo.getContent(third.id)?.id).toBe(third.id);
+  }, 30_000);
 });

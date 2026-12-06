@@ -361,6 +361,16 @@ export class StudioRepository {
     return Number(res.changes) > 0;
   }
 
+  deleteContentsByIds(ids: string[]): number {
+    const unique = Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)));
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    const res = this.db
+      .prepare(`DELETE FROM content_items WHERE id IN (${placeholders})`)
+      .run(...unique);
+    return Number(res.changes);
+  }
+
   clearScheduledContents(): number {
     const res = this.db
       .prepare("DELETE FROM content_items WHERE status = 'scheduled'")

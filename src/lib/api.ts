@@ -504,6 +504,19 @@ export const api = {
     });
   },
 
+  bulkDeleteContents: async (
+    ids: string[],
+  ): Promise<{ deletedCount: number; deletedIds: string[] }> => {
+    if (useStandalone) {
+      for (const id of ids) standaloneEngine.rejectContent(id);
+      return { deletedCount: ids.length, deletedIds: ids };
+    }
+    return request<{ deletedCount: number; deletedIds: string[] }>('/api/content/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  },
+
   clearScheduledContents: async (): Promise<{ deletedCount: number }> => {
     if (useStandalone) {
       return { deletedCount: 0 };
